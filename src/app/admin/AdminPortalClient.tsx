@@ -12,6 +12,7 @@ import { createClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import LeaderboardView from "@/components/LeaderboardView";
+import { evaluateMsqScore } from "@/lib/jeeAdvancedPattern";
 
 export default function AdminPortalClient({ user, profile }: { user: any, profile: any }) {
   const [activeTab, setActiveTab] = useState("dashboard");
@@ -487,8 +488,23 @@ function QuestionReviewSection({ questions, loading }: { questions: any[]; loadi
                 {q.text}
               </p>
 
-              {/* Options Grid or Written Response */}
-              {isSubjectiveOrObjective ? (
+              {/* Options Grid, Numerical Answer, or Written Response */}
+              {q.questionType === "Numerical" || q.questionType === "ParagraphNumerical" ? (
+                <div className="p-4 rounded-xl bg-slate-950 border border-white/5 flex flex-wrap justify-between items-center gap-3 mt-2">
+                  <div>
+                    <span className="text-[10px] font-bold text-white/40 uppercase block">Student Numerical Answer</span>
+                    <span className={`text-sm font-mono font-bold ${q.isCorrect ? "text-green-400" : q.hasResponded ? "text-red-400" : "text-white/30"}`}>
+                      {q.textResponse || "Unattempted"}
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] font-bold text-white/40 uppercase block">Correct Answer</span>
+                    <span className="text-sm font-mono font-bold text-green-400">
+                      {(q.options || []).find((o: any) => o.is_correct)?.text || "N/A"}
+                    </span>
+                  </div>
+                </div>
+              ) : isSubjectiveOrObjective ? (
                 <div className="p-4 rounded-xl bg-slate-950 border border-white/5 space-y-2 mt-2">
                   <span className="text-[10px] font-bold text-white/40 uppercase block">Student Response:</span>
                   {q.textResponse ? (
@@ -502,7 +518,12 @@ function QuestionReviewSection({ questions, loading }: { questions: any[]; loadi
               ) : (
                 <div className={`grid gap-3 mt-2 ${q.questionType === "AssertionReason" ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"}`}>
                   {q.options.map((opt: any, optIdx: number) => {
-                    const isSelected = opt.id === q.selectedOptionId;
+                    const selectedMsqIds = q.questionType === "MSQ" && q.textResponse
+                      ? String(q.textResponse).split(",").map((s: string) => s.trim())
+                      : [];
+                    const isSelected = q.questionType === "MSQ"
+                      ? selectedMsqIds.includes(opt.id)
+                      : opt.id === q.selectedOptionId;
                     const isCorrectOpt = opt.is_correct;
 
                     let cardStyles = "bg-slate-950/40 border-white/5 text-white/60";
@@ -677,7 +698,7 @@ function StudentManagementView() {
       // Fetch all questions for these tests
       const { data: questionsData, error: qError } = await supabase
         .from('questions')
-        .select('id, test_id, subject, marks, negative_marks')
+        .select('id, test_id, subject, marks, negative_marks, question_type, options(id, is_correct)')
         .in('test_id', testIds);
         
       if (qError) throw qError;
@@ -685,7 +706,7 @@ function StudentManagementView() {
       // Fetch all responses for this student and these tests
       const { data: responsesData, error: rError } = await supabase
         .from('user_responses')
-        .select('test_id, question_id, selected_option_id, is_correct, attempt_number')
+        .select('test_id, question_id, selected_option_id, text_response, is_correct, attempt_number')
         .eq('user_id', student.id)
         .in('test_id', testIds);
         
@@ -717,8 +738,10 @@ function StudentManagementView() {
         const attemptNum = r.attempt_number || 1;
         const groupKey = `${r.test_id}_${attemptNum}`;
         const q = questionsData?.find((x: any) => x.id === r.question_id);
-        if (r.selected_option_id && q) {
+        const hasVal = !!(r.selected_option_id || (r.text_response && String(r.text_response).trim() !== ""));
+        if (hasVal && q) {
           const sub = q.subject || "Physics";
+          const qType = q.question_type || "MCQ";
           const qMarks = q.marks !== undefined && q.marks !== null ? q.marks : 4;
           const qNeg = q.negative_marks !== undefined && q.negative_marks !== null ? q.negative_marks : 1;
           
@@ -730,7 +753,13 @@ function StudentManagementView() {
           }
           
           statsByTestAttempt[groupKey][sub].attempted++;
-          if (r.is_correct) {
+          if (qType === "MSQ" && r.text_response) {
+            const selectedIds = String(r.text_response).split(",").map((s: string) => s.trim()).filter(Boolean);
+            const msqEval = evaluateMsqScore(selectedIds, q.options || [], qMarks, qNeg);
+            statsByTestAttempt[groupKey][sub].score += msqEval.earnedMarks;
+            if (msqEval.isFullCorrect) statsByTestAttempt[groupKey][sub].correct++;
+            else if (msqEval.isIncorrect) statsByTestAttempt[groupKey][sub].incorrect++;
+          } else if (r.is_correct) {
             statsByTestAttempt[groupKey][sub].score += qMarks;
             statsByTestAttempt[groupKey][sub].correct++;
           } else {

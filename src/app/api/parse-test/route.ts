@@ -88,6 +88,55 @@ export async function POST(req: Request) {
           },
           required: ["testTitle", "questions"]
         };
+      } else if (examType === 'JEE Advanced') {
+        systemInstruction = "You are a professional JEE Advanced 2026 exam question parser. Extract questions strictly following JEE Advanced section order: Section 1: Single Correct MCQ (+3 marks, -1 negative), Section 2: One or More Correct MSQ (+4 marks, -1 negative), Section 3: Numerical Value Type (+4 marks, 0 negative), Section 4: Match the List (+4 marks, -1 negative for Paper 1) or Paragraph - Numerical Value Type (+2 marks, 0 negative for Paper 2). Set questionType to 'MCQ', 'MSQ', 'Numerical', 'MatchList', or 'ParagraphNumerical'.";
+
+        responseSchema = {
+          type: "object",
+          properties: {
+            testTitle: {
+              type: "string",
+              description: "The overall title of the JEE Advanced paper."
+            },
+            questions: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  questionNumber: { type: "integer" },
+                  subject: {
+                    type: "string",
+                    enum: ["Physics", "Chemistry", "Mathematics", "Other"]
+                  },
+                  section: { type: "string" },
+                  questionType: {
+                    type: "string",
+                    enum: ["MCQ", "MSQ", "Numerical", "MatchList", "ParagraphNumerical"]
+                  },
+                  questionText: { type: "string" },
+                  options: {
+                    type: "object",
+                    properties: {
+                      A: { type: "string" },
+                      B: { type: "string" },
+                      C: { type: "string" },
+                      D: { type: "string" }
+                    }
+                  },
+                  correctOption: {
+                    type: "string",
+                    description: "For MCQ/MatchList: single letter A-D. For MSQ: comma-separated letters e.g. 'A,C'. For Numerical/ParagraphNumerical: numeric value as string."
+                  },
+                  explanation: { type: "string" },
+                  marks: { type: "integer" },
+                  negativeMarks: { type: "integer" }
+                },
+                required: ["questionNumber", "subject", "questionText", "questionType", "marks", "negativeMarks"]
+              }
+            }
+          },
+          required: ["testTitle", "questions"]
+        };
       } else {
         systemInstruction = "You are a professional NTA exam question parser. Analyze the provided test text and extract all multiple choice questions. For each question, extract its number, text, options (A, B, C, D), subject (group into 'Physics', 'Chemistry', 'Botany', 'Zoology', 'Mathematics', or 'Other'), marks (default is 4), negative marks (default is 1), correct option if present, and explanation if available. Keep formatting clean and maintain the original exam integrity.";
         

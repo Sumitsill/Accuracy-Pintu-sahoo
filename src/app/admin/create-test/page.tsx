@@ -12,6 +12,16 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import Script from "next/script";
+import {
+  JEE_ADVANCED_2026_PATTERN,
+  JeeAdvPaperType,
+  JeeAdvQuestionType,
+  enforceJeeAdvancedOrder,
+  inferJeeAdvPaperFromJson,
+  buildJeeAdvSampleJson,
+  normalizeJeeAdvCorrectAnswer,
+  formatJeeAdvQuestionText
+} from "@/lib/jeeAdvancedPattern";
 
 interface ParsedQuestion {
   questionNumber: number;
@@ -23,7 +33,7 @@ interface ParsedQuestion {
     C: string;
     D: string;
   };
-  correctOption: "A" | "B" | "C" | "D" | "";
+  correctOption: string;
   explanation?: string;
   marks: number;
   negativeMarks: number;
@@ -31,7 +41,18 @@ interface ParsedQuestion {
   imageFile?: File | null;
   section?: string;
   finalImageUrl?: string;
-  questionType?: "MCQ" | "AssertionReason" | "Objective" | "Subjective2M" | "Subjective3M" | "Subjective5M" | "CaseStudy";
+  questionType?:
+    | "MCQ"
+    | "MSQ"
+    | "Numerical"
+    | "MatchList"
+    | "ParagraphNumerical"
+    | "AssertionReason"
+    | "Objective"
+    | "Subjective2M"
+    | "Subjective3M"
+    | "Subjective5M"
+    | "CaseStudy";
 }
 
 
@@ -40,6 +61,7 @@ export default function TestCreationEngine() {
   const supabase = createClient();
 
   const [examType, setExamType] = useState<"NEET" | "JEE Main" | "JEE Advanced" | "DPP Quiz" | "Boards" | "">("NEET");
+  const [jeeAdvPaper, setJeeAdvPaper] = useState<JeeAdvPaperType>("Paper 1");
   const [difficulty, setDifficulty] = useState<number>(3);
   const [testTitle, setTestTitle] = useState("");
   const [targetBatch, setTargetBatch] = useState("All Students");
@@ -100,7 +122,7 @@ export default function TestCreationEngine() {
       setSelectedClass(null);
     } else if (examType === "JEE Advanced") {
       setDuration(180);
-      setNumberOfQuestions(54);
+      setNumberOfQuestions(JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].totalQuestionsPerSubject);
       setSelectedBoard(null);
       setSelectedClass(null);
     } else if (examType === "DPP Quiz") {
@@ -111,7 +133,7 @@ export default function TestCreationEngine() {
     } else if (examType === "Boards") {
       setDuration(180);
     }
-  }, [examType]);
+  }, [examType, jeeAdvPaper]);
 
   // Adjust question distribution when board selection changes
   useEffect(() => {
@@ -421,6 +443,39 @@ export default function TestCreationEngine() {
       }
     }
 
+    if (examType === "JEE Advanced") {
+      const pattern = JEE_ADVANCED_2026_PATTERN[jeeAdvPaper];
+      const subjectsToGenerate =
+        numberOfQuestions >= pattern.totalQuestionsPerSubject * 3
+          ? (["Physics", "Chemistry", "Mathematics"] as const)
+          : (["Physics"] as const);
+
+      const slots: ParsedQuestion[] = [];
+      let qNum = 1;
+      subjectsToGenerate.forEach((sub) => {
+        pattern.sections.forEach((sec) => {
+          for (let k = 0; k < sec.questionsPerSubject; k++) {
+            slots.push({
+              questionNumber: qNum++,
+              subject: sub,
+              section: sec.sectionName,
+              questionText: "",
+              options: { A: "", B: "", C: "", D: "" },
+              correctOption: "",
+              marks: sec.marksPerQuestion,
+              negativeMarks: sec.negativeMarks,
+              questionType: sec.questionType
+            });
+          }
+        });
+      });
+
+      setParsedQuestions(slots);
+      setManualGenerated(true);
+      setShowPreview(true);
+      return;
+    }
+
     if (numberOfQuestions <= 0) return;
     
     const slots: ParsedQuestion[] = Array.from({ length: numberOfQuestions }).map((_, i) => {
@@ -453,15 +508,6 @@ export default function TestCreationEngine() {
           subject = "Mathematics";
           section = qNum <= 80 ? "Section A" : "Section B";
         }
-      } else if (examType === "JEE Advanced") {
-        if (qNum <= 18) {
-          subject = "Physics";
-        } else if (qNum <= 36) {
-          subject = "Chemistry";
-        } else {
-          subject = "Mathematics";
-        }
-        section = "Section A";
       }
       
       return {
@@ -544,6 +590,10 @@ export default function TestCreationEngine() {
   };
 
   const assignSections = (qs: ParsedQuestion[], type: string): ParsedQuestion[] => {
+    if (type === "JEE Advanced") {
+      return enforceJeeAdvancedOrder(qs, jeeAdvPaper);
+    }
+
     const sorted = [...qs].sort((a, b) => a.questionNumber - b.questionNumber);
     const subjectGroups: Record<string, ParsedQuestion[]> = {};
     
@@ -559,8 +609,8 @@ export default function TestCreationEngine() {
       const group = subjectGroups[sub];
       group.sort((a, b) => a.questionNumber - b.questionNumber);
       group.forEach((q, idx) => {
-        // Respect manually assigned Section B if present, else apply default bounds
-        if (q.section === "Section B") return;
+        // Respect manually assigned Section B or Board sections if present
+        if (q.section === "Section B" || type === "Boards") return;
         
         if (type === "JEE Main") {
           q.section = idx < 20 ? "Section A" : "Section B";
@@ -663,7 +713,7 @@ export default function TestCreationEngine() {
         if (!matchingInsertedQuestion) return;
 
         const qType = q.questionType || "MCQ";
-        if (qType === "MCQ") {
+        if (qType === "MCQ" || qType === "MatchList") {
           Object.entries(q.options || { A: "", B: "", C: "", D: "" }).forEach(([letter, text]) => {
             optionsToInsert.push({
               question_id: matchingInsertedQuestion.id,
@@ -672,6 +722,28 @@ export default function TestCreationEngine() {
               option_letter: letter
             });
           });
+        } else if (qType === "MSQ") {
+          const correctLetters = String(q.correctOption || "")
+            .split(",")
+            .map(l => l.trim().toUpperCase())
+            .filter(Boolean);
+          Object.entries(q.options || { A: "", B: "", C: "", D: "" }).forEach(([letter, text]) => {
+            optionsToInsert.push({
+              question_id: matchingInsertedQuestion.id,
+              text: text || `Option ${letter}`,
+              is_correct: correctLetters.includes(letter.toUpperCase()),
+              option_letter: letter
+            });
+          });
+        } else if (qType === "Numerical" || qType === "ParagraphNumerical") {
+          if (q.correctOption !== undefined && q.correctOption !== null && String(q.correctOption).trim() !== "") {
+            optionsToInsert.push({
+              question_id: matchingInsertedQuestion.id,
+              text: String(q.correctOption).trim(),
+              is_correct: true,
+              option_letter: "ANS"
+            });
+          }
         } else if (qType === "AssertionReason") {
           const standardAROptions = {
             A: "Both Assertion and Reason are true, and Reason is the correct explanation of Assertion.",
@@ -718,6 +790,18 @@ export default function TestCreationEngine() {
     }
   };
 
+  // Download sample JEE Advanced JSON Template
+  const handleDownloadJeeAdvTemplate = () => {
+    const sample = buildJeeAdvSampleJson(jeeAdvPaper);
+    const blob = new Blob([JSON.stringify(sample, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `jee_advanced_${jeeAdvPaper.toLowerCase().replace(/\s+/g, "_")}_template.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   // Handle JSON Import
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -735,39 +819,75 @@ export default function TestCreationEngine() {
           return;
         }
 
-        // Map and validate questions
-        const validatedQuestions: ParsedQuestion[] = questionsList.map((q: any, index: number) => {
-          return {
+        if (examType === "JEE Advanced") {
+          const inferredPaper = inferJeeAdvPaperFromJson(json, questionsList.length) || jeeAdvPaper;
+          if (inferredPaper !== jeeAdvPaper) {
+            setJeeAdvPaper(inferredPaper);
+          }
+
+          const rawMapped = questionsList.map((q: any, index: number) => ({
+            ...q,
             questionNumber: q.questionNumber || index + 1,
             subject: q.subject || "Physics",
-            questionText: q.questionText || "",
+            questionText: formatJeeAdvQuestionText(q),
             options: {
               A: q.options?.A || "",
               B: q.options?.B || "",
               C: q.options?.C || "",
               D: q.options?.D || ""
             },
-            correctOption: q.correctOption || "",
             explanation: q.explanation || "",
-            marks: q.marks || 4,
-            negativeMarks: q.negativeMarks || 1,
             imageUrl: q.imageUrl || "",
-            imageFile: null,
-            section: q.section || "Section A",
-            questionType: q.questionType || "MCQ"
-          };
-        });
+            imageFile: null
+          }));
 
-        if (json.testTitle) {
-          setTestTitle(json.testTitle);
+          const orderedJeeAdv = enforceJeeAdvancedOrder(rawMapped, inferredPaper) as ParsedQuestion[];
+
+          if (json.testTitle) {
+            setTestTitle(json.testTitle);
+          }
+
+          setParsedQuestions(orderedJeeAdv);
+          setShowPreview(true);
+          alert(
+            `Successfully imported ${orderedJeeAdv.length} JEE Advanced (${inferredPaper}) questions in exact Section 1 → Section 2 → Section 3 → Section 4 order!`
+          );
+        } else {
+          // Standard mapping for NEET / JEE Main / DPP Quiz / Boards
+          const validatedQuestions: ParsedQuestion[] = questionsList.map((q: any, index: number) => {
+            return {
+              questionNumber: q.questionNumber || index + 1,
+              subject: q.subject || "Physics",
+              questionText: q.questionText || q.text || "",
+              options: {
+                A: q.options?.A || "",
+                B: q.options?.B || "",
+                C: q.options?.C || "",
+                D: q.options?.D || ""
+              },
+              correctOption: q.correctOption || "",
+              explanation: q.explanation || "",
+              marks: q.marks ?? 4,
+              negativeMarks: q.negativeMarks ?? 1,
+              imageUrl: q.imageUrl || "",
+              imageFile: null,
+              section: q.section || "Section A",
+              questionType: q.questionType || "MCQ"
+            };
+          });
+
+          if (json.testTitle) {
+            setTestTitle(json.testTitle);
+          }
+
+          setParsedQuestions(validatedQuestions);
+          setShowPreview(true);
+          alert(`Successfully imported ${validatedQuestions.length} questions!`);
         }
-
-        setParsedQuestions(validatedQuestions);
-        setShowPreview(true);
-        alert(`Successfully imported ${validatedQuestions.length} questions!`);
       } catch (err: any) {
         alert("Error parsing JSON file: " + err.message);
       }
+      e.target.value = "";
     };
     reader.readAsText(file);
   };
@@ -879,6 +999,74 @@ export default function TestCreationEngine() {
               </div>
             </div>
           </div>
+
+          {examType === "JEE Advanced" && (
+            <div className="space-y-4 pt-4 border-t border-white/5 animate-in fade-in duration-200">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <label className="text-xs font-bold text-orange-400 uppercase tracking-wider block">
+                    JEE Advanced 2026 Paper Pattern
+                  </label>
+                  <p className="text-[11px] text-white/50 mt-0.5">
+                    Questions uploaded via JSON or created manually will strictly follow Section 1 → 2 → 3 → 4 order.
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 sm:w-80">
+                  {(["Paper 1", "Paper 2"] as JeeAdvPaperType[]).map((paperOpt) => {
+                    const pInfo = JEE_ADVANCED_2026_PATTERN[paperOpt];
+                    return (
+                      <button
+                        key={paperOpt}
+                        type="button"
+                        onClick={() => setJeeAdvPaper(paperOpt)}
+                        className={`py-2 px-3 rounded-xl border text-left transition-all ${
+                          jeeAdvPaper === paperOpt
+                            ? "bg-orange-500/20 border-orange-500 text-orange-400 shadow-[0_0_15px_rgba(249,115,22,0.15)]"
+                            : "bg-slate-900/50 border-white/10 text-white/50 hover:bg-white/5"
+                        }`}
+                      >
+                        <div className="text-xs font-extrabold">{paperOpt}</div>
+                        <div className="text-[10px] opacity-80">
+                          {pInfo.totalQuestionsPerSubject} Qs / Sub • {pInfo.maxMarksPerSubject} Marks
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="rounded-xl overflow-hidden border border-white/10 bg-slate-900/60 overflow-x-auto">
+                <table className="w-full text-xs text-left border-collapse min-w-[560px]">
+                  <thead>
+                    <tr className="border-b border-white/10 bg-white/5 text-white/50">
+                      <th className="p-2.5 font-bold uppercase">Sec</th>
+                      <th className="p-2.5 font-bold uppercase">Question Format (Strict Order)</th>
+                      <th className="p-2.5 font-bold uppercase text-center">Qs / Sub</th>
+                      <th className="p-2.5 font-bold uppercase text-center">Marks</th>
+                      <th className="p-2.5 font-bold uppercase">Marking Scheme</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5 text-white/80">
+                    {JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].sections.map((sec) => (
+                      <tr key={sec.sectionNumber} className="hover:bg-white/5 transition-colors">
+                        <td className="p-2.5 font-bold text-orange-400">Section {sec.sectionNumber}</td>
+                        <td className="p-2.5 font-semibold text-white">{sec.shortLabel}</td>
+                        <td className="p-2.5 text-center font-mono font-bold">{sec.questionsPerSubject}</td>
+                        <td className="p-2.5 text-center font-mono font-bold text-cyan-400">{sec.totalMarksPerSubject}</td>
+                        <td className="p-2.5 text-[11px] text-white/60">{sec.markingDescription}</td>
+                      </tr>
+                    ))}
+                    <tr className="bg-white/5 font-extrabold text-white">
+                      <td className="p-2.5" colSpan={2}>Total per Subject ({jeeAdvPaper})</td>
+                      <td className="p-2.5 text-center font-mono">{JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].totalQuestionsPerSubject}</td>
+                      <td className="p-2.5 text-center font-mono text-orange-400">{JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].maxMarksPerSubject}</td>
+                      <td className="p-2.5 text-[11px] text-white/50">Full PCM = {JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].totalQuestionsPerSubject * 3} Qs / {JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].maxMarksPerSubject * 3} Marks</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {examType === "Boards" && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-4 border-t border-white/5 animate-in fade-in duration-200">
@@ -1090,19 +1278,37 @@ export default function TestCreationEngine() {
             {/* JSON Import Section */}
             <div className="flex flex-col items-center justify-center p-6 rounded-2xl bg-slate-900/60 border border-white/5 space-y-4">
               <div className="text-center space-y-1">
-                <h3 className="text-sm font-bold text-white/95">Import pre-compiled JSON test data</h3>
-                <p className="text-xs text-white/40">Select a pre-compiled JSON file containing questions and options.</p>
+                <h3 className="text-sm font-bold text-white/95">
+                  Import pre-compiled JSON test data {examType === "JEE Advanced" && `(${jeeAdvPaper} Format)`}
+                </h3>
+                <p className="text-xs text-white/40 max-w-lg">
+                  {examType === "JEE Advanced"
+                    ? `Uploaded JSON questions for JEE Advanced ${jeeAdvPaper} will automatically enforce Section 1 (Single MCQ +3/-1) → Section 2 (MSQ +4/-1) → Section 3 (Numerical +4/0) → Section 4 (${jeeAdvPaper === "Paper 1" ? "Match the List +4/-1" : "Paragraph Numerical +2/0"}).`
+                    : "Select a pre-compiled JSON file containing questions and options."}
+                </p>
               </div>
-              <label className="py-2.5 px-6 rounded-xl bg-orange-500/20 text-orange-400 border border-orange-500/30 hover:bg-orange-500/30 transition-all font-bold text-xs cursor-pointer flex items-center gap-2">
-                <Upload className="w-4 h-4" />
-                Select JSON File
-                <input 
-                  type="file" 
-                  accept=".json" 
-                  onChange={handleImportJson} 
-                  className="hidden" 
-                />
-              </label>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <label className="py-2.5 px-6 rounded-xl bg-orange-500/20 text-orange-400 border border-orange-500/30 hover:bg-orange-500/30 transition-all font-bold text-xs cursor-pointer flex items-center gap-2">
+                  <Upload className="w-4 h-4" />
+                  Select JSON File
+                  <input 
+                    type="file" 
+                    accept=".json" 
+                    onChange={handleImportJson} 
+                    className="hidden" 
+                  />
+                </label>
+                {examType === "JEE Advanced" && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadJeeAdvTemplate}
+                    className="py-2.5 px-4 rounded-xl bg-cyan-500/15 text-cyan-400 border border-cyan-500/30 hover:bg-cyan-500/25 transition-all font-bold text-xs flex items-center gap-2"
+                  >
+                    <FileText className="w-4 h-4" />
+                    Download {jeeAdvPaper} JSON Template
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -1200,6 +1406,48 @@ export default function TestCreationEngine() {
                       </table>
                     </div>
                   )}
+                </div>
+              ) : examType === "JEE Advanced" ? (
+                <div className="space-y-4 text-left border-t border-white/5 pt-4">
+                  <div className="flex justify-between items-center">
+                    <span className="text-xs font-bold text-orange-400 uppercase ml-1 block">
+                      JEE Advanced {jeeAdvPaper} Pattern ({numberOfQuestions} Qs)
+                    </span>
+                    <select
+                      value={numberOfQuestions}
+                      onChange={e => setNumberOfQuestions(Number(e.target.value))}
+                      className="bg-slate-900 border border-white/10 rounded-lg px-2.5 py-1 text-xs text-white outline-none"
+                    >
+                      <option value={JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].totalQuestionsPerSubject}>
+                        Single Subject ({JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].totalQuestionsPerSubject} Qs)
+                      </option>
+                      <option value={JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].totalQuestionsPerSubject * 3}>
+                        Full PCM ({JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].totalQuestionsPerSubject * 3} Qs)
+                      </option>
+                    </select>
+                  </div>
+                  <div className="rounded-xl overflow-hidden border border-white/10 bg-slate-900/50">
+                    <table className="w-full text-xs text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-white/10 bg-white/5 text-white/50">
+                          <th className="p-2.5 font-semibold uppercase">Section</th>
+                          <th className="p-2.5 font-semibold uppercase">Type</th>
+                          <th className="p-2.5 font-semibold uppercase text-right">Qs/Sub</th>
+                          <th className="p-2.5 font-semibold uppercase text-right">Marks</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/5 text-white/70">
+                        {JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].sections.map(sec => (
+                          <tr key={sec.sectionNumber}>
+                            <td className="p-2.5 font-bold text-orange-400">Sec {sec.sectionNumber}</td>
+                            <td className="p-2.5">{sec.shortLabel}</td>
+                            <td className="p-2.5 text-right">{sec.questionsPerSubject}</td>
+                            <td className="p-2.5 text-right font-bold text-cyan-400">+{sec.marksPerQuestion} / -{sec.negativeMarks}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-2 text-left">
@@ -1319,6 +1567,8 @@ export default function TestCreationEngine() {
                 <div className="space-y-4">
                   {parsedQuestions.map((q, idx) => {
                     const isSubjectiveOrObjective = q.questionType && ["Objective", "Subjective2M", "Subjective3M", "Subjective5M", "CaseStudy"].includes(q.questionType);
+                    const isNumericalType = q.questionType === "Numerical" || q.questionType === "ParagraphNumerical";
+                    const isMsqType = q.questionType === "MSQ";
                     const hasCorrectOption = isSubjectiveOrObjective || !!q.correctOption;
                     const subjectColors = {
                       Physics: "bg-blue-500/10 text-blue-400 border-blue-500/20",
@@ -1330,7 +1580,11 @@ export default function TestCreationEngine() {
                     };
 
                     const typeLabels: Record<string, string> = {
-                      MCQ: "MCQ",
+                      MCQ: "MCQ (Single Correct)",
+                      MSQ: "MSQ (One or More Correct)",
+                      Numerical: "Numerical Value",
+                      MatchList: "Match the List",
+                      ParagraphNumerical: "Paragraph Numerical",
                       AssertionReason: "Assertion-Reason",
                       Objective: "Objective / VSA",
                       Subjective2M: "Subjective (2M)",
@@ -1338,6 +1592,10 @@ export default function TestCreationEngine() {
                       Subjective5M: "Subjective (5M)",
                       CaseStudy: "Case Study (4M)"
                     };
+
+                    const correctLetterList = isMsqType
+                      ? String(q.correctOption || "").split(",").map(l => l.trim().toUpperCase()).filter(Boolean)
+                      : [q.correctOption];
 
                     return (
                       <div 
@@ -1396,8 +1654,15 @@ export default function TestCreationEngine() {
                           {q.questionText || <span className="text-red-400 italic">Empty question text</span>}
                         </p>
 
-                        {/* Options */}
-                        {!isSubjectiveOrObjective ? (
+                        {/* Options / Numerical Answer */}
+                        {isNumericalType ? (
+                          <div className="p-3.5 rounded-xl bg-cyan-500/5 border border-cyan-500/20 text-xs flex items-center justify-between gap-3 mb-4">
+                            <span className="text-white/60 font-semibold">Correct Numerical Value:</span>
+                            <span className="font-mono font-extrabold text-sm text-cyan-400 bg-slate-950 px-3 py-1 rounded-lg border border-cyan-500/30">
+                              {q.correctOption || "Not Set"}
+                            </span>
+                          </div>
+                        ) : !isSubjectiveOrObjective ? (
                           <div className={`grid gap-3 mb-4 ${q.questionType === "AssertionReason" ? "grid-cols-1" : "grid-cols-1 md:grid-cols-2"}`}>
                             {Object.entries(
                               q.questionType === "AssertionReason" 
@@ -1409,7 +1674,7 @@ export default function TestCreationEngine() {
                                 }
                               : (q.options || { A: "", B: "", C: "", D: "" })
                             ).map(([letter, text]) => {
-                              const isCorrect = q.correctOption === letter;
+                              const isCorrect = correctLetterList.includes(letter);
                               return (
                                 <div 
                                   key={letter} 
@@ -1539,16 +1804,29 @@ export default function TestCreationEngine() {
                   onChange={e => {
                     const qType = e.target.value as any;
                     let m = editForm.marks;
-                    if (qType === "MCQ" || qType === "AssertionReason" || qType === "Objective") m = 1;
-                    else if (qType === "Subjective2M") m = 2;
-                    else if (qType === "Subjective3M") m = 3;
-                    else if (qType === "CaseStudy") m = 4;
-                    else if (qType === "Subjective5M") m = 5;
-                    setEditForm({ ...editForm, questionType: qType, marks: m });
+                    let nm = editForm.negativeMarks;
+                    if (examType === "JEE Advanced") {
+                      if (qType === "MCQ") { m = 3; nm = 1; }
+                      else if (qType === "MSQ") { m = 4; nm = 1; }
+                      else if (qType === "Numerical") { m = 4; nm = 0; }
+                      else if (qType === "MatchList") { m = 4; nm = 1; }
+                      else if (qType === "ParagraphNumerical") { m = 2; nm = 0; }
+                    } else {
+                      if (qType === "MCQ" || qType === "AssertionReason" || qType === "Objective") m = 1;
+                      else if (qType === "Subjective2M") m = 2;
+                      else if (qType === "Subjective3M") m = 3;
+                      else if (qType === "CaseStudy") m = 4;
+                      else if (qType === "Subjective5M") m = 5;
+                    }
+                    setEditForm({ ...editForm, questionType: qType, marks: m, negativeMarks: nm });
                   }}
                   className="w-full bg-slate-950 border border-white/10 rounded-xl py-2.5 px-3 text-sm focus:border-orange-500 outline-none cursor-pointer"
                 >
-                  <option value="MCQ">MCQ</option>
+                  <option value="MCQ">MCQ (Single Correct)</option>
+                  <option value="MSQ">MSQ (One or More Correct)</option>
+                  <option value="Numerical">Numerical Value Type</option>
+                  <option value="MatchList">Match the List</option>
+                  <option value="ParagraphNumerical">Paragraph - Numerical</option>
                   <option value="AssertionReason">Assertion-Reason</option>
                   <option value="Objective">Objective / VSA (1M)</option>
                   <option value="Subjective2M">Subjective (2M)</option>
@@ -1568,6 +1846,16 @@ export default function TestCreationEngine() {
                     className="w-full bg-slate-950 border border-white/10 rounded-xl py-2.5 px-3 text-sm focus:border-orange-500 outline-none"
                     placeholder="e.g. Section A"
                   />
+                ) : examType === "JEE Advanced" ? (
+                  <select
+                    value={editForm.section || JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].sections[0].sectionName}
+                    onChange={e => setEditForm({ ...editForm, section: e.target.value })}
+                    className="w-full bg-slate-950 border border-white/10 rounded-xl py-2.5 px-3 text-sm focus:border-orange-500 outline-none cursor-pointer"
+                  >
+                    {JEE_ADVANCED_2026_PATTERN[jeeAdvPaper].sections.map(sec => (
+                      <option key={sec.sectionNumber} value={sec.sectionName}>{sec.sectionName}</option>
+                    ))}
+                  </select>
                 ) : (
                   <select
                     value={editForm.section || "Section A"}
@@ -1643,10 +1931,30 @@ export default function TestCreationEngine() {
               </div>
             </div>
 
-            {/* Options Input and correct radio selection */}
-            {!(editForm.questionType && ["Objective", "Subjective2M", "Subjective3M", "Subjective5M", "CaseStudy"].includes(editForm.questionType)) ? (
+            {/* Options Input / Numerical Answer and correct selection */}
+            {editForm.questionType === "Numerical" || editForm.questionType === "ParagraphNumerical" ? (
+              <div className="space-y-2 p-4 rounded-2xl bg-cyan-500/5 border border-cyan-500/20">
+                <label className="text-xs font-bold text-cyan-400 uppercase block">
+                  Correct Numerical Value Answer (Integer or Decimal)
+                </label>
+                <input
+                  type="text"
+                  value={editForm.correctOption || ""}
+                  onChange={e => setEditForm({ ...editForm, correctOption: e.target.value })}
+                  placeholder="e.g. 4.5 or 12"
+                  className="w-full bg-slate-950 border border-white/10 rounded-xl py-3 px-4 text-sm font-mono font-bold text-white focus:border-cyan-500 outline-none"
+                />
+                <p className="text-[11px] text-white/40">
+                  No negative marking applies to Numerical Value questions.
+                </p>
+              </div>
+            ) : !(editForm.questionType && ["Objective", "Subjective2M", "Subjective3M", "Subjective5M", "CaseStudy"].includes(editForm.questionType)) ? (
               <div className="space-y-3">
-                <label className="text-xs font-bold text-white/40 uppercase block">Options & Correct Answer Choice</label>
+                <label className="text-xs font-bold text-white/40 uppercase block">
+                  {editForm.questionType === "MSQ"
+                    ? "Options & Correct Answer Choices (Select One or More)"
+                    : "Options & Correct Answer Choice"}
+                </label>
                 
                 {editForm.questionType === "AssertionReason" && (
                   <div className="p-3 rounded-xl bg-cyan-500/5 border border-cyan-500/10 text-xs text-white/60 space-y-1 mb-2">
@@ -1660,18 +1968,38 @@ export default function TestCreationEngine() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {["A", "B", "C", "D"].map((letter) => {
-                    const isCorrect = editForm.correctOption === letter;
+                    const isMsq = editForm.questionType === "MSQ";
+                    const selectedLetters = isMsq
+                      ? String(editForm.correctOption || "").split(",").map(l => l.trim().toUpperCase()).filter(Boolean)
+                      : [editForm.correctOption];
+                    const isCorrect = selectedLetters.includes(letter);
+
+                    const handleToggleLetter = () => {
+                      if (!isMsq) {
+                        setEditForm({ ...editForm, correctOption: letter });
+                        return;
+                      }
+                      const nextSet = new Set(selectedLetters);
+                      if (nextSet.has(letter)) {
+                        nextSet.delete(letter);
+                      } else {
+                        nextSet.add(letter);
+                      }
+                      const nextStr = Array.from(nextSet).sort().join(",");
+                      setEditForm({ ...editForm, correctOption: nextStr });
+                    };
+
                     return (
                       <div key={letter} className="flex items-center gap-3">
                         <button
                           type="button"
-                          onClick={() => setEditForm({ ...editForm, correctOption: letter as any })}
-                          className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                          onClick={handleToggleLetter}
+                          className={`w-6 h-6 ${isMsq ? "rounded-md" : "rounded-full"} border-2 flex items-center justify-center shrink-0 transition-colors ${
                             isCorrect ? 'border-green-500 bg-green-500/20' : 'border-white/10 hover:border-white/30'
                           }`}
-                          title={`Mark option ${letter} as correct`}
+                          title={isMsq ? `Toggle option ${letter}` : `Mark option ${letter} as correct`}
                         >
-                          {isCorrect && <div className="w-3 h-3 bg-green-500 rounded-full" />}
+                          {isCorrect && <div className={`w-3 h-3 bg-green-500 ${isMsq ? "rounded-sm" : "rounded-full"}`} />}
                         </button>
                         
                         <div className="flex-1 flex gap-2">

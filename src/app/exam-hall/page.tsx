@@ -9,6 +9,7 @@ import {
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { evaluateMsqScore, isNumericalAnswerCorrect } from "@/lib/jeeAdvancedPattern";
 
 function SecureExamHallContent() {
   const router = useRouter();
@@ -145,7 +146,7 @@ function SecureExamHallContent() {
               // Restore saved responses from database for this attempt
               const { data: savedResponsesData } = await supabase
                 .from('user_responses')
-                .select('question_id, selected_option_id, is_correct')
+                .select('question_id, selected_option_id, text_response, is_correct')
                 .eq('user_id', user.id)
                 .eq('test_id', testData.id)
                 .eq('attempt_number', requestedAttempt);
@@ -163,24 +164,43 @@ function SecureExamHallContent() {
               });
 
               savedResponsesData?.forEach((r: any) => {
-                if (r.selected_option_id) {
-                  loadedResponses[r.question_id] = r.selected_option_id;
+                const val = r.selected_option_id || r.text_response;
+                if (val !== undefined && val !== null && String(val).trim() !== "") {
+                  loadedResponses[r.question_id] = String(val);
 
                   // Calculate subject stats
                   const q = formattedQuestions.find((x: any) => x.id === r.question_id);
                   if (q) {
                     const sub = q.subject || "Physics";
+                    const qType = q.question_type || "MCQ";
                     const qMarks = q.marks !== undefined && q.marks !== null ? q.marks : 4;
                     const qNeg = q.negative_marks !== undefined && q.negative_marks !== null ? q.negative_marks : 1;
 
                     if (subjectStats[sub]) {
                       subjectStats[sub].attempted++;
-                      if (r.is_correct) {
-                        subjectStats[sub].score += qMarks;
-                        subjectStats[sub].correct++;
+                      if (qType === "MSQ") {
+                        const selectedIds = String(val).split(",").map(s => s.trim()).filter(Boolean);
+                        const msqEval = evaluateMsqScore(selectedIds, q.options || [], qMarks, qNeg);
+                        subjectStats[sub].score += msqEval.earnedMarks;
+                        if (msqEval.isFullCorrect) subjectStats[sub].correct++;
+                        else if (msqEval.isIncorrect) subjectStats[sub].incorrect++;
+                      } else if (qType === "Numerical" || qType === "ParagraphNumerical") {
+                        const ansOpt = (q.options || []).find((o: any) => o.is_correct);
+                        const ok = ansOpt ? isNumericalAnswerCorrect(String(val), ansOpt.text) : !!r.is_correct;
+                        if (ok) {
+                          subjectStats[sub].score += qMarks;
+                          subjectStats[sub].correct++;
+                        } else {
+                          subjectStats[sub].incorrect++;
+                        }
                       } else {
-                        subjectStats[sub].score -= qNeg;
-                        subjectStats[sub].incorrect++;
+                        if (r.is_correct) {
+                          subjectStats[sub].score += qMarks;
+                          subjectStats[sub].correct++;
+                        } else {
+                          subjectStats[sub].score -= qNeg;
+                          subjectStats[sub].incorrect++;
+                        }
                       }
                     }
                   }
@@ -226,7 +246,7 @@ function SecureExamHallContent() {
               } else {
                 const { data: savedResponsesData, error: loadResponsesError } = await supabase
                   .from('user_responses')
-                  .select('question_id, selected_option_id')
+                  .select('question_id, selected_option_id, text_response')
                   .eq('user_id', user.id)
                   .eq('test_id', testData.id)
                   .eq('attempt_number', currentAttempt);
@@ -234,8 +254,9 @@ function SecureExamHallContent() {
                 if (savedResponsesData && !loadResponsesError) {
                   const loadedResponses: Record<string, string> = {};
                   savedResponsesData.forEach((r: any) => {
-                    if (r.selected_option_id) {
-                      loadedResponses[r.question_id] = r.selected_option_id;
+                    const val = r.selected_option_id || r.text_response;
+                    if (val) {
+                      loadedResponses[r.question_id] = String(val);
                     }
                   });
                   setResponses(loadedResponses);
@@ -634,6 +655,63 @@ function SecureExamHallContent() {
     }
   };
 
+  const handleToggleMsqOption = async (optionId: string) => {
+    const q = questions[currentQuestionIndex];
+    if (!q) return;
+    const qId = q.id;
+
+    const currentSelected = String(responses[qId] || "")
+      .split(",")
+      .map(s => s.trim())
+      .filter(Boolean);
+    const nextSet = new Set(currentSelected);
+    if (nextSet.has(optionId)) {
+      nextSet.delete(optionId);
+    } else {
+      nextSet.add(optionId);
+    }
+    const nextVal = Array.from(nextSet).sort().join(",");
+
+    setResponses(prev => {
+      const nextResponses = { ...prev };
+      if (nextVal) {
+        nextResponses[qId] = nextVal;
+      } else {
+        delete nextResponses[qId];
+      }
+      if (userId && testDetails) {
+        const savedKey = `exam_responses_${userId}_${testDetails.id}_attempt_${attemptNumber}`;
+        localStorage.setItem(savedKey, JSON.stringify(nextResponses));
+      }
+      return nextResponses;
+    });
+
+    if (!isAdmin && userId && testDetails) {
+      await supabase.from('user_responses')
+        .delete()
+        .eq('user_id', userId)
+        .eq('test_id', testDetails.id)
+        .eq('question_id', qId)
+        .eq('attempt_number', attemptNumber);
+
+      if (nextVal) {
+        const qMarks = q.marks !== undefined && q.marks !== null ? q.marks : 4;
+        const qNeg = q.negative_marks !== undefined && q.negative_marks !== null ? q.negative_marks : 1;
+        const msqEval = evaluateMsqScore(Array.from(nextSet), q.options || [], qMarks, qNeg);
+
+        await supabase.from('user_responses').insert({
+          user_id: userId,
+          test_id: testDetails.id,
+          question_id: qId,
+          selected_option_id: null,
+          text_response: nextVal,
+          is_correct: msqEval.isFullCorrect,
+          attempt_number: attemptNumber
+        });
+      }
+    }
+  };
+
   const handleTextResponseChange = async (textVal: string) => {
     const q = questions[currentQuestionIndex];
     if (!q) return;
@@ -641,7 +719,12 @@ function SecureExamHallContent() {
 
     // Save to responses state and localStorage immediately
     setResponses(prev => {
-      const nextResponses = { ...prev, [qId]: textVal };
+      const nextResponses = { ...prev };
+      if (textVal !== "") {
+        nextResponses[qId] = textVal;
+      } else {
+        delete nextResponses[qId];
+      }
       if (userId && testDetails) {
         const savedKey = `exam_responses_${userId}_${testDetails.id}_attempt_${attemptNumber}`;
         localStorage.setItem(savedKey, JSON.stringify(nextResponses));
@@ -658,15 +741,23 @@ function SecureExamHallContent() {
         .eq('question_id', qId)
         .eq('attempt_number', attemptNumber);
 
-      // Insert new response
-      await supabase.from('user_responses').insert({
-        user_id: userId,
-        test_id: testDetails.id,
-        question_id: qId,
-        text_response: textVal,
-        is_correct: null,
-        attempt_number: attemptNumber
-      });
+      if (textVal.trim() !== "") {
+        let isCorrectVal: boolean | null = null;
+        if (q.question_type === "Numerical" || q.question_type === "ParagraphNumerical") {
+          const ansOpt = (q.options || []).find((o: any) => o.is_correct);
+          isCorrectVal = ansOpt ? isNumericalAnswerCorrect(textVal, ansOpt.text) : false;
+        }
+
+        // Insert new response
+        await supabase.from('user_responses').insert({
+          user_id: userId,
+          test_id: testDetails.id,
+          question_id: qId,
+          text_response: textVal,
+          is_correct: isCorrectVal,
+          attempt_number: attemptNumber
+        });
+      }
     }
   };
 
@@ -715,8 +806,8 @@ function SecureExamHallContent() {
 
   const handleSubjectChange = (sub: string) => {
     setActiveSubject(sub);
-    // Select the first question of Section A if exists, otherwise first question of that subject
-    let firstIdx = questions.findIndex(q => (q.subject || "Physics") === sub && (q.section || "Section A") === "Section A");
+    // Select the first question of Section A / Section 1 if exists, otherwise first question of that subject
+    let firstIdx = questions.findIndex(q => (q.subject || "Physics") === sub && (q.section === "Section A" || (q.section || "").startsWith("Section 1")));
     if (firstIdx === -1) {
       firstIdx = questions.findIndex(q => (q.subject || "Physics") === sub);
     }
@@ -797,58 +888,111 @@ function SecureExamHallContent() {
         subjectStats[sub].total++;
       });
 
-      const recordsToInsert = Object.entries(responses).map(([qId, val]) => {
-        const q = questions.find(x => x.id === qId);
-        const sub = q?.subject || "Physics";
-        const qType = q?.question_type || "MCQ";
-        const isMCQOrAR = qType === "MCQ" || qType === "AssertionReason";
-
-        if (subjectStats[sub]) {
-          subjectStats[sub].attempted++;
-        }
-
-        if (isMCQOrAR) {
-          const opt = q?.options.find((o: any) => o.id === val);
-          const isCorrect = opt?.is_correct || false;
+      const recordsToInsert = Object.entries(responses)
+        .filter(([_, val]) => String(val || "").trim() !== "")
+        .map(([qId, val]) => {
+          const q = questions.find(x => x.id === qId);
+          const sub = q?.subject || "Physics";
+          const qType = q?.question_type || "MCQ";
+          const isSingleChoice = qType === "MCQ" || qType === "MatchList" || qType === "AssertionReason";
           const qMarks = q?.marks !== undefined && q?.marks !== null ? q.marks : 4;
           const qNeg = q?.negative_marks !== undefined && q?.negative_marks !== null ? q.negative_marks : 1;
 
-          if (isCorrect) {
-            score += qMarks;
-            correctCount++;
-            if (subjectStats[sub]) {
-              subjectStats[sub].score += qMarks;
-              subjectStats[sub].correct++;
-            }
-          } else {
-            score -= qNeg;
-            incorrectCount++;
-            if (subjectStats[sub]) {
-              subjectStats[sub].score -= qNeg;
-              subjectStats[sub].incorrect++;
-            }
+          if (subjectStats[sub]) {
+            subjectStats[sub].attempted++;
           }
 
-          return {
-            user_id: userId,
-            test_id: testDetails.id,
-            question_id: qId,
-            selected_option_id: val,
-            text_response: null,
-            is_correct: isCorrect
-          };
-        } else {
-          // Subjective / Objective text responses (graded manually)
-          return {
-            user_id: userId,
-            test_id: testDetails.id,
-            question_id: qId,
-            selected_option_id: null,
-            text_response: val,
-            is_correct: null
-          };
-        }
-      });
+          if (isSingleChoice) {
+            const opt = q?.options.find((o: any) => o.id === val);
+            const isCorrect = opt?.is_correct || false;
+
+            if (isCorrect) {
+              score += qMarks;
+              correctCount++;
+              if (subjectStats[sub]) {
+                subjectStats[sub].score += qMarks;
+                subjectStats[sub].correct++;
+              }
+            } else {
+              score -= qNeg;
+              incorrectCount++;
+              if (subjectStats[sub]) {
+                subjectStats[sub].score -= qNeg;
+                subjectStats[sub].incorrect++;
+              }
+            }
+
+            return {
+              user_id: userId,
+              test_id: testDetails.id,
+              question_id: qId,
+              selected_option_id: val,
+              text_response: null,
+              is_correct: isCorrect
+            };
+          } else if (qType === "MSQ") {
+            const selectedIds = String(val).split(",").map(s => s.trim()).filter(Boolean);
+            const msqEval = evaluateMsqScore(selectedIds, q?.options || [], qMarks, qNeg);
+
+            score += msqEval.earnedMarks;
+            if (msqEval.isFullCorrect) {
+              correctCount++;
+              if (subjectStats[sub]) subjectStats[sub].correct++;
+            } else if (msqEval.isIncorrect) {
+              incorrectCount++;
+              if (subjectStats[sub]) subjectStats[sub].incorrect++;
+            }
+            if (subjectStats[sub]) {
+              subjectStats[sub].score += msqEval.earnedMarks;
+            }
+
+            return {
+              user_id: userId,
+              test_id: testDetails.id,
+              question_id: qId,
+              selected_option_id: null,
+              text_response: val,
+              is_correct: msqEval.isFullCorrect
+            };
+          } else if (qType === "Numerical" || qType === "ParagraphNumerical") {
+            const ansOpt = (q?.options || []).find((o: any) => o.is_correct);
+            const isCorrect = ansOpt ? isNumericalAnswerCorrect(String(val), ansOpt.text) : false;
+
+            if (isCorrect) {
+              score += qMarks;
+              correctCount++;
+              if (subjectStats[sub]) {
+                subjectStats[sub].score += qMarks;
+                subjectStats[sub].correct++;
+              }
+            } else {
+              // Numerical Value questions carry 0 negative marks
+              incorrectCount++;
+              if (subjectStats[sub]) {
+                subjectStats[sub].incorrect++;
+              }
+            }
+
+            return {
+              user_id: userId,
+              test_id: testDetails.id,
+              question_id: qId,
+              selected_option_id: null,
+              text_response: val,
+              is_correct: isCorrect
+            };
+          } else {
+            // Subjective / Objective text responses (graded manually)
+            return {
+              user_id: userId,
+              test_id: testDetails.id,
+              question_id: qId,
+              selected_option_id: null,
+              text_response: val,
+              is_correct: null
+            };
+          }
+        });
 
       const isBoard = testDetails.exam_type === 'Boards' && testDetails.exam_board !== 'WB';
       const insertResultsPromise = !isAdmin ? supabase.from('test_results').insert([{
@@ -1595,51 +1739,67 @@ function SecureExamHallContent() {
             </div>
           )}
 
-          {/* Section Navigation Tabs */}
-          {questions.length > 0 && questions.some(q => q.section === "Section B") && (
-            <div className="flex-shrink-0 bg-[#0c1322] border-b border-white/5 px-4 md:px-6 py-2.5 flex items-center justify-between z-10 select-none">
-              <div className="flex items-center gap-2">
-                {["Section A", "Section B"].map(sec => {
-                  const isActive = activeSectionTab === sec;
-                  const totalSecQ = questions.filter(q => (q.subject || "Physics") === activeSubject && (q.section || "Section A") === sec).length;
-                  const answeredSecQ = questions.filter(q => (q.subject || "Physics") === activeSubject && (q.section || "Section A") === sec && !!responses[q.id]).length;
-                  
-                  if (totalSecQ === 0) return null;
-                  
-                  return (
-                    <button
-                      key={sec}
-                      onClick={() => handleSectionTabChange(sec)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all duration-300 ${
-                        isActive 
-                          ? "border-cyan-500/30 bg-cyan-500/10 text-cyan-400 shadow-[0_0_12px_rgba(6,182,212,0.15)]" 
-                          : "border-transparent text-white/50 hover:text-white"
-                      }`}
-                    >
-                      {sec === "Section A" ? "Section A (Mandatory)" : "Section B (Choice-based)"}
-                      <span className={`ml-2 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
-                        isActive ? "bg-cyan-500/20 text-cyan-400" : "bg-white/5 text-white/40"
-                      }`}>
-                        {answeredSecQ}/{totalSecQ}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+          {/* Section Navigation Tabs (supports Section A/B for NEET/JEE Main & Sections 1..4 for JEE Advanced) */}
+          {questions.length > 0 && (() => {
+            const activeSubjectSections = Array.from(
+              new Set(
+                questions
+                  .filter(q => (q.subject || "Physics") === activeSubject)
+                  .map(q => q.section || "Section A")
+              )
+            );
+            if (activeSubjectSections.length <= 1) return null;
 
-              {activeSectionTab === "Section B" && (
-                <div className="flex items-center gap-1.5 sm:gap-2 text-[10px] md:text-xs text-orange-400 font-bold bg-orange-500/5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border border-orange-500/20 shrink-0">
-                  <span className="relative flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-orange-500"></span>
-                  </span>
-                  <span>
-                    Attempted {questions.filter(q => q.subject === activeSubject && q.section === "Section B" && !!responses[q.id]).length} / {testDetails?.exam_type === "JEE Main" ? 5 : 10}
-                  </span>
+            return (
+              <div className="flex-shrink-0 bg-[#0c1322] border-b border-white/5 px-4 md:px-6 py-2.5 flex items-center justify-between gap-2 z-10 select-none overflow-x-auto scrollbar-hide">
+                <div className="flex items-center gap-2 shrink-0">
+                  {activeSubjectSections.map(sec => {
+                    const isActive = activeSectionTab === sec;
+                    const totalSecQ = questions.filter(q => (q.subject || "Physics") === activeSubject && (q.section || "Section A") === sec).length;
+                    const answeredSecQ = questions.filter(q => (q.subject || "Physics") === activeSubject && (q.section || "Section A") === sec && !!responses[q.id]).length;
+
+                    const displayLabel =
+                      sec === "Section A"
+                        ? "Section A (Mandatory)"
+                        : sec === "Section B"
+                          ? "Section B (Choice-based)"
+                          : sec;
+
+                    return (
+                      <button
+                        key={sec}
+                        onClick={() => handleSectionTabChange(sec)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all duration-300 shrink-0 ${
+                          isActive 
+                            ? "border-cyan-500/30 bg-cyan-500/10 text-cyan-400 shadow-[0_0_12px_rgba(6,182,212,0.15)]" 
+                            : "border-transparent text-white/50 hover:text-white"
+                        }`}
+                      >
+                        {displayLabel}
+                        <span className={`ml-2 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold ${
+                          isActive ? "bg-cyan-500/20 text-cyan-400" : "bg-white/5 text-white/40"
+                        }`}>
+                          {answeredSecQ}/{totalSecQ}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
-            </div>
-          )}
+
+                {activeSectionTab === "Section B" && (testDetails?.exam_type === "JEE Main" || testDetails?.exam_type === "NEET") && (
+                  <div className="flex items-center gap-1.5 sm:gap-2 text-[10px] md:text-xs text-orange-400 font-bold bg-orange-500/5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border border-orange-500/20 shrink-0">
+                    <span className="relative flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-orange-500"></span>
+                    </span>
+                    <span>
+                      Attempted {questions.filter(q => q.subject === activeSubject && q.section === "Section B" && !!responses[q.id]).length} / {testDetails?.exam_type === "JEE Main" ? 5 : 10}
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="flex-1 p-4 md:p-8 overflow-y-auto scrollbar-hide">
             <div className="max-w-4xl mx-auto">
@@ -1649,14 +1809,34 @@ function SecureExamHallContent() {
                 <>
                   {/* Question Header */}
                   <div className="flex flex-col sm:flex-row sm:justify-between sm:items-end gap-3 border-b border-white/5 pb-4 mb-8">
-                    <h2 className="text-xl md:text-2xl font-bold text-white">Question {currentQuestionIndex + 1}</h2>
-                    <div className="flex gap-3 text-xs md:text-sm font-bold">
+                    <div>
+                      <h2 className="text-xl md:text-2xl font-bold text-white">Question {currentQuestionIndex + 1}</h2>
+                      {currentQ.section && (
+                        <p className="text-xs text-orange-400 font-semibold mt-0.5">{currentQ.section}</p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2 text-xs md:text-sm font-bold">
+                      {currentQ.question_type && currentQ.question_type !== "MCQ" && (
+                        <span className="text-cyan-400 bg-cyan-400/10 border border-cyan-400/20 px-2.5 py-1 rounded-md text-center">
+                          {currentQ.question_type === "MSQ"
+                            ? "One or More Correct (MSQ)"
+                            : currentQ.question_type === "Numerical"
+                              ? "Numerical Value"
+                              : currentQ.question_type === "MatchList"
+                                ? "Match the List"
+                                : currentQ.question_type === "ParagraphNumerical"
+                                  ? "Paragraph – Numerical Value"
+                                  : currentQ.question_type}
+                        </span>
+                      )}
                       <span className="text-green-400 bg-green-400/10 px-2.5 py-1 rounded-md text-center">
                         +{currentQ.marks !== undefined ? currentQ.marks : 4} Marks
                       </span>
                       {testDetails?.exam_type !== 'Boards' && (
                         <span className="text-red-400 bg-red-400/10 px-2.5 py-1 rounded-md text-center">
-                          -{currentQ.negative_marks !== undefined ? currentQ.negative_marks : 1} Mark
+                          {(currentQ.negative_marks ?? 1) === 0
+                            ? "0 Negative Marks"
+                            : `-${currentQ.negative_marks ?? 1} Mark`}
                         </span>
                       )}
                     </div>
@@ -1673,6 +1853,8 @@ function SecureExamHallContent() {
                       <span className="text-xs text-white/40 font-mono">
                         {testDetails?.exam_type === 'Boards' ? (
                           `Marks: ${currentQ.marks !== undefined ? currentQ.marks : 4}`
+                        ) : currentQ.question_type === "MSQ" ? (
+                          `+4 All Correct | +3 (3/4) | +2 (2) | +1 (1) | -${currentQ.negative_marks ?? 1} Incorrect`
                         ) : (
                           `+${currentQ.marks !== undefined ? currentQ.marks : 4} / -${currentQ.negative_marks !== undefined ? currentQ.negative_marks : 1} Marks`
                         )}
@@ -1688,9 +1870,52 @@ function SecureExamHallContent() {
                     </p>
                   </div>
 
-                  {/* Options Grid */}
+                  {/* Options / Answer Input Grid */}
                   <div className="space-y-4">
-                    {currentQ.question_type && ["Objective", "Subjective2M", "Subjective3M", "Subjective5M", "CaseStudy"].includes(currentQ.question_type) ? (
+                    {currentQ.question_type === "Numerical" || currentQ.question_type === "ParagraphNumerical" ? (
+                      <div className="space-y-4">
+                        <div className="p-5 rounded-2xl bg-slate-900/60 border border-white/10 space-y-3">
+                          <label className="text-xs font-bold text-cyan-400 uppercase tracking-wider block">
+                            Enter Numerical Value Answer (Integer or Decimal)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={responses[currentQ.id] || ""}
+                            disabled={showSolutions}
+                            onChange={e => handleTextResponseChange(e.target.value)}
+                            className="w-full max-w-sm bg-slate-950 border border-white/15 hover:border-cyan-500/50 rounded-xl p-4 text-white text-xl font-mono font-bold focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500 transition-all placeholder-white/20"
+                            placeholder="e.g. 12.5 or 4"
+                          />
+                          <p className="text-xs text-white/40">
+                            No negative marking applies for incorrect numerical answers.
+                          </p>
+                        </div>
+
+                        {showSolutions && (() => {
+                          const ansOpt = (currentQ.options || []).find((o: any) => o.is_correct);
+                          const correctText = ansOpt?.text || "";
+                          const studentText = responses[currentQ.id] || "";
+                          const ok = studentText ? isNumericalAnswerCorrect(studentText, correctText) : false;
+                          return (
+                            <div className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
+                              ok
+                                ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-400"
+                                : "bg-rose-500/10 border-rose-500/40 text-rose-400"
+                            }`}>
+                              <div className="text-xs">
+                                <span className="uppercase font-bold block opacity-70">Your Answer</span>
+                                <span className="font-mono font-extrabold text-base">{studentText || "Unattempted"}</span>
+                              </div>
+                              <div className="text-xs text-right">
+                                <span className="uppercase font-bold block text-emerald-400/80">Correct Numerical Answer</span>
+                                <span className="font-mono font-extrabold text-base text-emerald-400">{correctText || "N/A"}</span>
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    ) : currentQ.question_type && ["Objective", "Subjective2M", "Subjective3M", "Subjective5M", "CaseStudy"].includes(currentQ.question_type) ? (
                       <div className="space-y-3">
                         <label className="text-xs font-bold text-white/50 uppercase ml-1 block">Write your response here</label>
                         <textarea
@@ -1701,6 +1926,100 @@ function SecureExamHallContent() {
                           placeholder="Type your explanation, calculation, or final answer here..."
                         />
                       </div>
+                    ) : currentQ.question_type === "MSQ" ? (
+                      (() => {
+                        const selectedIdList = String(responses[currentQ.id] || "")
+                          .split(",")
+                          .map(s => s.trim())
+                          .filter(Boolean);
+                        return (
+                          <div className="space-y-3">
+                            <p className="text-xs text-cyan-400 font-semibold bg-cyan-500/5 border border-cyan-500/20 px-3 py-2 rounded-xl">
+                              Multiple Choice (One or More Correct): Select all correct options. Partial marks apply if no wrong option is chosen.
+                            </p>
+                            {currentQ.options.map((opt: any, optIdx: number) => {
+                              const isSelected = selectedIdList.includes(opt.id);
+                              const isCorrectAnswer = opt.is_correct;
+
+                              let optionClasses = "bg-white/5 border-white/10 hover:border-cyan-500/50";
+                              let textColor = "text-white/80";
+                              let suffix = null;
+
+                              if (showSolutions) {
+                                if (isCorrectAnswer && isSelected) {
+                                  optionClasses = "bg-emerald-500/10 border-emerald-500 shadow-[0_0_20px_rgba(16,185,129,0.15)]";
+                                  textColor = "text-emerald-400 font-bold";
+                                  suffix = (
+                                    <span className="px-2.5 py-0.5 rounded-full text-xs bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 font-bold flex items-center gap-1 shrink-0">
+                                      <CheckCircle2 className="w-4 h-4" /> Selected Correct
+                                    </span>
+                                  );
+                                } else if (isCorrectAnswer && !isSelected) {
+                                  optionClasses = "bg-emerald-500/5 border-emerald-500/40";
+                                  textColor = "text-emerald-300 font-bold";
+                                  suffix = (
+                                    <span className="px-2.5 py-0.5 rounded-full text-xs bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-bold shrink-0">
+                                      Correct Option
+                                    </span>
+                                  );
+                                } else if (isSelected && !isCorrectAnswer) {
+                                  optionClasses = "bg-rose-500/10 border-rose-500 shadow-[0_0_20px_rgba(244,63,94,0.15)]";
+                                  textColor = "text-rose-400 font-bold";
+                                  suffix = (
+                                    <span className="px-2.5 py-0.5 rounded-full text-xs bg-rose-500/20 border border-rose-500/30 text-rose-400 font-bold flex items-center gap-1 shrink-0">
+                                      <XCircle className="w-4 h-4" /> Incorrect Choice
+                                    </span>
+                                  );
+                                } else {
+                                  optionClasses = "bg-slate-900/30 border-white/5 opacity-40 text-white/40";
+                                  textColor = "text-white/50";
+                                }
+                              } else if (isSelected) {
+                                optionClasses = "bg-cyan-500/10 border-cyan-500 shadow-[0_0_15px_rgba(34,211,238,0.2)]";
+                                textColor = "text-cyan-400 font-semibold";
+                              }
+
+                              const letter = opt.option_letter || String.fromCharCode(65 + optIdx);
+
+                              return (
+                                <label
+                                  key={opt.id}
+                                  className={`flex items-start p-3 md:p-5 rounded-2xl border transition-all duration-200 group ${showSolutions ? 'cursor-default' : 'cursor-pointer'} ${optionClasses}`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    className="hidden"
+                                    checked={isSelected}
+                                    disabled={showSolutions}
+                                    onChange={() => handleToggleMsqOption(opt.id)}
+                                  />
+                                  <div className={`w-7 h-7 md:w-8 md:h-8 rounded-lg border flex items-center justify-center flex-shrink-0 text-[10px] md:text-xs font-bold transition-all mr-3 md:mr-4 mt-0.5 ${
+                                    showSolutions
+                                      ? isSelected
+                                        ? isCorrectAnswer
+                                          ? 'bg-emerald-500 border-emerald-500 text-slate-950'
+                                          : 'bg-rose-500 border-rose-500 text-slate-950'
+                                        : isCorrectAnswer
+                                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
+                                          : 'bg-white/5 border-white/10 text-white/45'
+                                      : isSelected
+                                        ? 'bg-cyan-500 border-cyan-500 text-slate-950'
+                                        : 'bg-white/5 border-white/10 text-white/45'
+                                  }`}>
+                                    {letter}
+                                  </div>
+                                  <div className="flex-1 flex flex-col sm:flex-row sm:items-start justify-between gap-2 md:gap-3 min-w-0">
+                                    <span className={`text-sm md:text-base font-medium break-words whitespace-normal leading-relaxed text-left flex-1 ${textColor}`} title={opt.text}>
+                                      {opt.text}
+                                    </span>
+                                    {suffix}
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()
                     ) : (
                       currentQ.options.map((opt: any, optIdx: number) => {
                         const isSelected = selectedOptionId === opt.id;
@@ -1858,9 +2177,9 @@ function SecureExamHallContent() {
                     {questions.filter(q => (q.subject || "Physics") === activeSubject && !!responses[q.id]).length} / {questions.filter(q => (q.subject || "Physics") === activeSubject).length} Solved
                   </span>
                 </div>
-                {questions.some(q => q.section === "Section B") && (
+                {Array.from(new Set(questions.filter(x => (x.subject || "Physics") === activeSubject).map(x => x.section || "Section A"))).length > 1 && (
                   <div className="text-[10px] text-white/40 font-medium">
-                    {activeSectionTab} Questions
+                    {activeSectionTab}
                   </div>
                 )}
               </div>
@@ -1870,9 +2189,9 @@ function SecureExamHallContent() {
                 // Filter to show only questions of the active subject
                 if ((q.subject || "Physics") !== activeSubject) return null;
 
-                // Filter by section if sections exist
-                const hasSections = questions.some(x => x.subject === activeSubject && x.section === "Section B");
-                if (hasSections && (q.section || "Section A") !== activeSectionTab) return null;
+                // Filter by section if multiple sections exist for this subject
+                const subjectSections = Array.from(new Set(questions.filter(x => (x.subject || "Physics") === activeSubject).map(x => x.section || "Section A")));
+                if (subjectSections.length > 1 && (q.section || "Section A") !== activeSectionTab) return null;
 
                 const isCurrent = idx === currentQuestionIndex;
                 const isAnswered = !!responses[q.id];
