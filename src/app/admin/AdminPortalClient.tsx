@@ -1126,10 +1126,13 @@ function StudentManagementView() {
         <div className="mb-6 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           <div>
             <h3 className="text-xl font-bold text-white flex items-center gap-2">
-              <Users className="w-5 h-5 text-orange-500" /> Student Roster & Guardian Analytics
+              <Users className="w-5 h-5 text-orange-500" /> Student Roster &amp; Guardian Analytics
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-orange-500/15 text-orange-400 border border-orange-500/30">
+                {filteredStudents.length} / {students.length}
+              </span>
             </h3>
             <p className="text-xs text-white/40 mt-1">
-              Search by name, examine appeared exams, and track pending DPP quizzes for parent briefing.
+              Click any student name or search to open their structured Guardian Report (appeared exams, pending DPPs &amp; per-test performance).
             </p>
           </div>
           
@@ -1448,7 +1451,7 @@ function StudentManagementView() {
                     <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-orange-400" />
                     <span>Guardian Briefing & Performance Overview</span>
                   </h3>
-                  <span className="text-xs text-white/40">Class 12 Parent Counseling</span>
+                  <span className="text-xs text-white/40">Class {selectedStudent.class} Parent Counseling</span>
                 </div>
 
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1841,7 +1844,8 @@ function StudentManagementView() {
                       <tr>
                         <th className="p-4 font-bold">Test Title</th>
                         <th className="p-4 font-bold text-center">Score</th>
-                        <th className="p-4 font-bold text-center">Correct/Total</th>
+                        <th className="p-4 font-bold text-center">C / W / Left</th>
+                        <th className="p-4 font-bold text-center">Accuracy</th>
                         <th className="p-4 font-bold text-center">Date</th>
                         <th className="p-4 font-bold text-right">Actions</th>
                       </tr>
@@ -1851,6 +1855,11 @@ function StudentManagementView() {
                         const isExpanded = expandedTestId === test.test_id;
                         const testKey = `${test.test_id}_${test.attempt_number}`;
                         const stats = subjectStatsByTest[testKey];
+                        const cCnt = Number(test.correct_count) || 0;
+                        const wCnt = Number(test.incorrect_count) || 0;
+                        const totQ = Number(test.total_questions) || 0;
+                        const lCnt = Math.max(0, totQ - (cCnt + wCnt));
+                        const accPct = totQ > 0 ? ((cCnt / totQ) * 100).toFixed(1) : "0.0";
                         
                         return (
                           <React.Fragment key={test.id}>
@@ -1858,6 +1867,9 @@ function StudentManagementView() {
                               <td className="p-4">
                                 <div className="text-white font-semibold">{test.title || test.exam_type}</div>
                                 <div className="flex flex-wrap gap-2 items-center mt-1">
+                                  <span className="px-2 py-0.5 rounded bg-orange-500/10 text-orange-400 text-[10px] font-bold uppercase tracking-wider">
+                                    {test.exam_type || "Test"}
+                                  </span>
                                   <span className="px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-400 text-[10px] font-bold uppercase tracking-wider">
                                     Attempt {test.attempt_number}
                                   </span>
@@ -1885,7 +1897,17 @@ function StudentManagementView() {
                                   <span className="font-black text-cyan-400 text-lg">{test.score}</span>
                                 )}
                               </td>
-                              <td className="p-4 text-center text-white/60 font-semibold">{test.correct_count} / {test.total_questions}</td>
+                              <td className="p-4 text-center font-mono text-xs">
+                                <span className="text-green-400 font-bold">{cCnt}C</span>
+                                <span className="text-white/25 mx-1">/</span>
+                                <span className="text-red-400 font-bold">{wCnt}W</span>
+                                <span className="text-white/25 mx-1">/</span>
+                                <span className="text-amber-400 font-bold">{lCnt}L</span>
+                                <span className="text-[10px] text-white/40 block mt-0.5">of {totQ} Qs</span>
+                              </td>
+                              <td className="p-4 text-center font-bold text-white">
+                                {accPct}%
+                              </td>
                               <td className="p-4 text-center text-white/50 font-medium">{new Date(test.created_at).toLocaleDateString()}</td>
                               <td className="p-4 text-right">
                                 <div className="flex justify-end gap-2">
@@ -1910,7 +1932,7 @@ function StudentManagementView() {
                             </tr>
                             {isExpanded && (
                               <tr>
-                                <td colSpan={5} className="p-5 bg-slate-950/60 border-b border-white/10">
+                                <td colSpan={6} className="p-5 bg-slate-950/60 border-b border-white/10">
                                   {stats && (
                                     <div className="mb-6 bg-slate-900/80 p-5 rounded-2xl border border-white/5 space-y-4">
                                       <h4 className="text-sm font-bold text-white flex items-center gap-2">
@@ -1967,7 +1989,7 @@ function StudentManagementView() {
                         );
                       })}
                       {selectedStudent.test_history.length === 0 && (
-                        <tr><td colSpan={5} className="p-8 text-center text-white/30">No tests taken yet.</td></tr>
+                        <tr><td colSpan={6} className="p-8 text-center text-white/30">No tests taken yet.</td></tr>
                       )}
                     </tbody>
                   </table>
@@ -1979,36 +2001,57 @@ function StudentManagementView() {
                     const isExpanded = expandedTestId === test.test_id;
                     const testKey = `${test.test_id}_${test.attempt_number}`;
                     const stats = subjectStatsByTest[testKey];
+                    const cCnt = Number(test.correct_count) || 0;
+                    const wCnt = Number(test.incorrect_count) || 0;
+                    const totQ = Number(test.total_questions) || 0;
+                    const lCnt = Math.max(0, totQ - (cCnt + wCnt));
+                    const accPct = totQ > 0 ? ((cCnt / totQ) * 100).toFixed(1) : "0.0";
                     
                     return (
                       <div key={test.id} className="bg-[#1e293b]/40 border border-white/10 rounded-3xl p-4 space-y-4 hover:border-orange-500/30 transition-colors">
                         <div className="flex justify-between items-start gap-2">
                           <div>
                             <h4 className="text-sm font-bold text-white leading-snug">{test.title || test.exam_type}</h4>
-                            <span className="inline-block px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-400 text-[10px] font-bold uppercase tracking-wider mt-1.5">
-                              Attempt {test.attempt_number}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                              <span className="inline-block px-2 py-0.5 rounded bg-orange-500/10 text-orange-400 text-[10px] font-bold uppercase tracking-wider">
+                                {test.exam_type || "Test"}
+                              </span>
+                              <span className="inline-block px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-400 text-[10px] font-bold uppercase tracking-wider">
+                                Attempt {test.attempt_number}
+                              </span>
+                            </div>
                           </div>
-                          <span className="text-[10px] text-white/40 font-semibold">{new Date(test.created_at).toLocaleDateString()}</span>
+                          <span className="text-[10px] text-white/40 font-semibold shrink-0">{new Date(test.created_at).toLocaleDateString()}</span>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-3 text-xs bg-slate-950/40 p-3 rounded-xl border border-white/5 text-center">
+                        <div className="grid grid-cols-4 gap-2 text-xs bg-slate-950/40 p-3 rounded-xl border border-white/5 text-center">
                           <div>
                             <span className="text-white/40 block mb-0.5 uppercase font-bold text-[9px] tracking-wider">Score</span>
                             {test.exam_type === 'Boards' ? (
                               test.is_graded ? (
-                                <span className="text-green-400 font-extrabold text-base">{test.score} (Graded)</span>
+                                <span className="text-green-400 font-extrabold text-sm">{test.score}</span>
                               ) : (
-                                <span className="text-orange-400 font-bold text-xs uppercase tracking-wider">Pending Grade</span>
+                                <span className="text-orange-400 font-bold text-[10px] uppercase">Pending</span>
                               )
                             ) : (
-                              <span className="text-cyan-400 font-extrabold text-base">{test.score}</span>
+                              <span className="text-cyan-400 font-extrabold text-sm">{test.score}</span>
                             )}
                           </div>
                           <div>
-                            <span className="text-white/40 block mb-0.5 uppercase font-bold text-[9px] tracking-wider">Correct/Total</span>
-                            <span className="text-white font-extrabold text-sm">{test.correct_count} / {test.total_questions}</span>
+                            <span className="text-white/40 block mb-0.5 uppercase font-bold text-[9px] tracking-wider">Correct</span>
+                            <span className="text-green-400 font-extrabold text-sm">{cCnt}</span>
                           </div>
+                          <div>
+                            <span className="text-white/40 block mb-0.5 uppercase font-bold text-[9px] tracking-wider">Wrong</span>
+                            <span className="text-red-400 font-extrabold text-sm">{wCnt}</span>
+                          </div>
+                          <div>
+                            <span className="text-white/40 block mb-0.5 uppercase font-bold text-[9px] tracking-wider">Accuracy</span>
+                            <span className="text-white font-extrabold text-sm">{accPct}%</span>
+                          </div>
+                        </div>
+                        <div className="text-[10px] text-white/40 text-center font-mono">
+                          Total Qs: {totQ} • Unattended: {lCnt}
                         </div>
 
                         {/* Subject pill scores */}
