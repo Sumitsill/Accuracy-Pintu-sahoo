@@ -6,13 +6,19 @@ import {
   Bell, Zap, LogOut, ChevronDown, Menu,
   Search, Eye, Send, Upload, Plus, MoreVertical, X, Loader2, FileUp, Trash2,
   ShieldAlert, AlertTriangle, CheckCircle, Mail, Phone, Award, GraduationCap,
-  Printer, Clock, ClipboardList, CheckCircle2, FileText, Sparkles
+  Printer, Clock, ClipboardList, CheckCircle2, FileText, Sparkles, Calendar
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import LeaderboardView from "@/components/LeaderboardView";
 import { evaluateMsqScore } from "@/lib/jeeAdvancedPattern";
+import {
+  PYQ_PLANNER_CATEGORIES,
+  PyqPlannerCategory,
+  encodePyqPlannerTopic,
+  parsePyqPlannerResource
+} from "@/lib/pyqPlannerUtils";
 
 export default function AdminPortalClient({ user, profile }: { user: any, profile: any }) {
   const [activeTab, setActiveTab] = useState("dashboard");
@@ -149,7 +155,7 @@ export default function AdminPortalClient({ user, profile }: { user: any, profil
           <NavItem id="dashboard" icon={LayoutDashboard} label="Command Center" />
           <NavItem id="students" icon={Users} label="Student Management" />
           <NavItem id="note" icon={BookOpen} label="Notes Management" />
-          <NavItem id="dpp" icon={PenTool} label="DPP Management" />
+          <NavItem id="pyq-planner" icon={Calendar} label="PYQ & Planner" />
           <NavItem id="test" icon={Target} label="Test Center" />
           <NavItem id="leaderboard" icon={Award} label="Leaderboard" />
         </nav>
@@ -168,7 +174,7 @@ export default function AdminPortalClient({ user, profile }: { user: any, profil
               <Menu className="w-6 h-6" />
             </button>
             <h2 className="text-2xl font-bold tracking-tight capitalize text-white">
-              {activeTab.replace("-", " ")}
+              {activeTab === "pyq-planner" ? "PYQ Analysis & Planner" : activeTab.replace("-", " ")}
             </h2>
           </div>
           <div className="flex items-center gap-6">
@@ -261,7 +267,7 @@ export default function AdminPortalClient({ user, profile }: { user: any, profil
           {activeTab === "dashboard" && <AdminDashboardView displayName={displayName} setActiveTab={setActiveTab} />}
           {activeTab === "students" && <StudentManagementView />}
           {activeTab === "note" && <ResourceManagementView title="Notes Management" icon={BookOpen} action="Upload New Notes PDF" type="note" />}
-          {activeTab === "dpp" && <ResourceManagementView title="DPP Management" icon={PenTool} action="Upload New DPP PDF" type="dpp" />}
+          {activeTab === "pyq-planner" && <ResourceManagementView title="PYQ Analysis & Planner" icon={Calendar} action="Upload PYQ / Planner PDF" type="pyq-planner" isPyqPlanner />}
           {activeTab === "test" && <ResourceManagementView title="Test Center Management" icon={Target} action="Create New Test" type="test" isTest />}
           {activeTab === "leaderboard" && <LeaderboardView isAdminPortal={true} />}
         </div>
@@ -377,14 +383,14 @@ function AdminDashboardView({ displayName, setActiveTab }: { displayName: string
               </div>
             </button>
 
-            <button onClick={() => setActiveTab('dpp')} className="flex items-center justify-between p-4 bg-slate-900/50 hover:bg-slate-800/80 border border-white/5 hover:border-cyan-500/30 rounded-xl transition-all group">
+            <button onClick={() => setActiveTab('pyq-planner')} className="flex items-center justify-between p-4 bg-slate-900/50 hover:bg-slate-800/80 border border-white/5 hover:border-cyan-500/30 rounded-xl transition-all group">
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-cyan-500/10 rounded-lg group-hover:bg-cyan-500/20 transition-colors">
-                  <Upload className="w-5 h-5 text-cyan-500" />
+                  <Calendar className="w-5 h-5 text-cyan-500" />
                 </div>
                 <div className="text-left">
-                  <p className="text-sm font-bold text-white">Upload DPP</p>
-                  <p className="text-xs text-white/40">Publish practice problems</p>
+                  <p className="text-sm font-bold text-white">Upload PYQ &amp; Planner</p>
+                  <p className="text-xs text-white/40">Publish JEE/NEET PYQs &amp; roadmaps</p>
                 </div>
               </div>
             </button>
@@ -2155,16 +2161,18 @@ function StudentManagementView() {
 }
 
 // -------------------------------------------------------------------
-// Resource Management View (Notes & DPPs PDF Uploads + Tests)
+// Resource Management View (Notes, PYQ Analysis & Planner PDF Uploads + Tests)
 // -------------------------------------------------------------------
-function ResourceManagementView({ title, icon: Icon, action, type, isTest = false }: any) {
+function ResourceManagementView({ title, icon: Icon, action, type, isTest = false, isPyqPlanner = false }: any) {
   const router = useRouter();
   const supabase = createClient();
   const [resources, setResources] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<"All" | PyqPlannerCategory>("All");
 
   // Modal Form State
+  const [formCategory, setFormCategory] = useState<PyqPlannerCategory>("JEE Main");
   const [formTitle, setFormTitle] = useState("");
   const [formSubject, setFormSubject] = useState("Physics");
   const [formTopic, setFormTopic] = useState("");
@@ -2181,6 +2189,13 @@ function ResourceManagementView({ title, icon: Icon, action, type, isTest = fals
         .select('*')
         .order('created_at', { ascending: false });
       if (data) setResources(data);
+    } else if (isPyqPlanner) {
+      const { data, error } = await supabase
+        .from('resources')
+        .select('*')
+        .in('type', ['dpp', 'pyq', 'planner'])
+        .order('created_at', { ascending: false });
+      if (data) setResources(data);
     } else {
       const { data, error } = await supabase
         .from('resources')
@@ -2194,7 +2209,7 @@ function ResourceManagementView({ title, icon: Icon, action, type, isTest = fals
 
   useEffect(() => {
     fetchResources();
-  }, [type]);
+  }, [type, isPyqPlanner]);
 
   // Handle Action Button Click
   const handleActionClick = () => {
@@ -2219,7 +2234,8 @@ function ResourceManagementView({ title, icon: Icon, action, type, isTest = fals
       // 1. Generate unique file name and path
       const fileExt = pdfFile.name.split('.').pop();
       const fileName = `${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
-      const filePath = `${type}s/${fileName}`;
+      const folderName = isPyqPlanner ? (formCategory === "Planner" ? "planners" : "pyqs") : `${type}s`;
+      const filePath = `${folderName}/${fileName}`;
 
       // 2. Upload to Supabase Storage Bucket
       const { error: uploadError } = await supabase.storage
@@ -2234,28 +2250,46 @@ function ResourceManagementView({ title, icon: Icon, action, type, isTest = fals
         .getPublicUrl(filePath);
 
       // 4. Save to Database Record
+      // Keep type='dpp' for PYQ/Planner to satisfy existing DB check constraint ('note', 'dpp', 'test')
+      const dbType = isPyqPlanner ? 'dpp' : type;
+      const finalTopic = isPyqPlanner ? encodePyqPlannerTopic(formCategory, formTopic) : formTopic;
+
       const { error: dbError } = await supabase.from('resources').insert([
         {
           title: formTitle,
           subject: formSubject,
-          topic: formTopic,
+          topic: finalTopic,
           link: publicUrl,
           target_batch: formBatch,
-          type: type
+          type: dbType
         }
       ]);
 
       if (dbError) throw dbError;
 
       // 5. Create notification for students
-      const notificationTitle = type === "note" ? "New Notes Uploaded" : "New DPP Uploaded";
-      const notificationMessage = `New ${type === "note" ? "notes" : "DPP"} on ${formSubject} (${formTopic}) titled "${formTitle}" has been uploaded for ${formBatch}.`;
+      let notificationTitle = "New Notes Uploaded";
+      let notificationMessage = `New notes on ${formSubject} (${formTopic}) titled "${formTitle}" has been uploaded for ${formBatch}.`;
+      let notificationType = "new_note";
+
+      if (isPyqPlanner) {
+        if (formCategory === "Planner") {
+          notificationTitle = "New Study Planner Uploaded";
+          notificationMessage = `A new Study Planner "${formTitle}" (${formTopic || "Schedule"}) has been uploaded for ${formBatch}.`;
+          notificationType = "new_planner";
+        } else {
+          notificationTitle = `New ${formCategory} PYQ Analysis`;
+          notificationMessage = `New ${formCategory} PYQ Analysis on ${formSubject} (${formTopic}) titled "${formTitle}" has been uploaded for ${formBatch}.`;
+          notificationType = "new_pyq";
+        }
+      }
+
       await supabase.from('notifications').insert([
         {
           recipient_role: 'student',
           title: notificationTitle,
           message: notificationMessage,
-          type: type === "note" ? "new_note" : "new_dpp",
+          type: notificationType,
           target_batch: formBatch
         }
       ]);
@@ -2303,6 +2337,13 @@ function ResourceManagementView({ title, icon: Icon, action, type, isTest = fals
     }
   };
 
+  const displayedResources = isPyqPlanner
+    ? resources.filter((res) => {
+        if (categoryFilter === "All") return true;
+        return parsePyqPlannerResource(res).category === categoryFilter;
+      })
+    : resources;
+
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
       
@@ -2314,7 +2355,11 @@ function ResourceManagementView({ title, icon: Icon, action, type, isTest = fals
           </div>
           <div>
             <h3 className="text-xl font-bold text-white">{title}</h3>
-            <p className="text-white/50 text-sm">Manage, upload, and allocate resources.</p>
+            <p className="text-white/50 text-sm">
+              {isPyqPlanner
+                ? "Upload & manage JEE Main, NEET, JEE Advanced PYQ Analysis PDFs and Study Planners."
+                : "Manage, upload, and allocate resources."}
+            </p>
           </div>
         </div>
 
@@ -2327,21 +2372,67 @@ function ResourceManagementView({ title, icon: Icon, action, type, isTest = fals
         </button>
       </div>
 
+      {/* Category Filter Tabs for PYQ Analysis & Planner */}
+      {isPyqPlanner && (
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setCategoryFilter("All")}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all ${
+              categoryFilter === "All"
+                ? "bg-orange-500 text-slate-950 border-orange-400 shadow-lg shadow-orange-500/20"
+                : "bg-white/5 text-white/60 border-white/10 hover:text-white hover:bg-white/10"
+            }`}
+          >
+            All ({resources.length})
+          </button>
+          {PYQ_PLANNER_CATEGORIES.map((cat) => {
+            const count = resources.filter((r) => parsePyqPlannerResource(r).category === cat.id).length;
+            const isSelected = categoryFilter === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setCategoryFilter(cat.id)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all ${
+                  isSelected
+                    ? "bg-orange-500 text-slate-950 border-orange-400 shadow-lg shadow-orange-500/20"
+                    : "bg-white/5 text-white/60 border-white/10 hover:text-white hover:bg-white/10"
+                }`}
+              >
+                {cat.shortLabel} ({count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Grid View */}
       {loading ? (
         <div className="flex justify-center p-12"><Loader2 className="w-8 h-8 animate-spin text-orange-500" /></div>
-      ) : resources.length === 0 ? (
+      ) : displayedResources.length === 0 ? (
         <div className="p-12 text-center text-white/40 border border-dashed border-white/10 rounded-3xl">
-          No resources found. Click '{action}' to add some.
+          {isPyqPlanner && categoryFilter !== "All"
+            ? `No ${categoryFilter === "Planner" ? "Study Planners" : `${categoryFilter} PYQ Analysis`} uploaded yet. Click '${action}' to add one.`
+            : `No resources found. Click '${action}' to add some.`}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {resources.map((res) => (
-            <div key={res.id} className="bg-white/5 border border-white/10 rounded-2xl p-6 hover:border-orange-500/30 transition-all group relative flex flex-col justify-between">
+          {displayedResources.map((res) => {
+            const parsed = isPyqPlanner ? parsePyqPlannerResource(res) : null;
+            return (
+            <div key={res.id} className={`bg-white/5 border border-white/10 rounded-2xl p-6 ${parsed ? parsed.borderHoverClass : "hover:border-orange-500/30"} transition-all group relative flex flex-col justify-between`}>
               <div>
-                <div className="flex justify-between items-start mb-4">
+                <div className="flex flex-wrap justify-between items-start gap-2 mb-4">
+                  {parsed && (
+                    <span className={`px-2.5 py-1 rounded-md border text-[10px] font-bold uppercase tracking-wider ${parsed.badgeClass}`}>
+                      {parsed.shortLabel}
+                    </span>
+                  )}
                   <span className="px-2.5 py-1 rounded-md bg-white/10 text-white/70 text-[10px] font-bold uppercase tracking-wider">
-                    {isTest ? `${res.exam_type} • ${res.duration} Mins` : `${res.subject} • ${res.topic}`}
+                    {isTest
+                      ? `${res.exam_type} • ${res.duration} Mins`
+                      : `${res.subject} • ${parsed ? parsed.cleanTopic : res.topic}`}
                   </span>
                 </div>
                 
@@ -2400,33 +2491,96 @@ function ResourceManagementView({ title, icon: Icon, action, type, isTest = fals
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
       {/* UPLOAD MODAL */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-[#111623] border border-white/10 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden animate-in zoom-in-95 font-body mx-4">
-            <div className="p-5 border-b border-white/5 flex justify-between items-center bg-[#151a28]">
+          <div className="bg-[#111623] border border-white/10 rounded-3xl w-full max-w-md max-h-[90vh] overflow-y-auto shadow-2xl animate-in zoom-in-95 font-body mx-2 sm:mx-4">
+            <div className="p-5 border-b border-white/5 flex justify-between items-center bg-[#151a28] sticky top-0 z-10">
               <h3 className="text-lg font-bold text-white truncate pr-4">{action}</h3>
               <button onClick={() => setIsModalOpen(false)} className="text-white/40 hover:text-white transition-colors flex-shrink-0"><X className="w-5 h-5" /></button>
             </div>
             
             <form onSubmit={handleUpload} className="p-5 sm:p-6 space-y-4 bg-[#111623]">
+              {isPyqPlanner && (
+                <div>
+                  <label className="text-[11px] font-bold text-white/40 uppercase tracking-wider block mb-2">Upload Category</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {PYQ_PLANNER_CATEGORIES.map((cat) => {
+                      const active = formCategory === cat.id;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => {
+                            setFormCategory(cat.id);
+                            if (cat.id === "Planner" && (formSubject === "Physics" || formSubject === "Biology")) {
+                              setFormSubject("All Subjects");
+                            } else if (cat.id === "NEET" && formSubject === "All Subjects") {
+                              setFormSubject("Physics");
+                            } else if ((cat.id === "JEE Main" || cat.id === "JEE Advanced") && formSubject === "All Subjects") {
+                              setFormSubject("Physics");
+                            }
+                          }}
+                          className={`px-3 py-2.5 rounded-xl text-xs font-bold border text-left transition-all ${
+                            active
+                              ? "bg-orange-500/20 border-orange-500 text-orange-300 shadow-[0_0_12px_rgba(249,115,22,0.25)]"
+                              : "bg-[#0a0d14] border-white/10 text-white/60 hover:text-white hover:border-white/25"
+                          }`}
+                        >
+                          {cat.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="text-[11px] font-bold text-white/40 uppercase tracking-wider block mb-1.5">Title</label>
-                <input required type="text" value={formTitle} onChange={e => setFormTitle(e.target.value)} className="w-full bg-[#0a0d14] border border-white/10 focus:border-orange-500 rounded-xl py-3 px-4 text-sm text-white outline-none transition-colors shadow-inner" placeholder="e.g. Thermodynamics Part 1" />
+                <input
+                  required
+                  type="text"
+                  value={formTitle}
+                  onChange={e => setFormTitle(e.target.value)}
+                  className="w-full bg-[#0a0d14] border border-white/10 focus:border-orange-500 rounded-xl py-3 px-4 text-sm text-white outline-none transition-colors shadow-inner"
+                  placeholder={
+                    isPyqPlanner
+                      ? formCategory === "Planner"
+                        ? "e.g. Monthly Study Planner - May 2026"
+                        : `e.g. ${formCategory} PYQ Weightage & Chapter Analysis`
+                      : "e.g. Thermodynamics Part 1"
+                  }
+                />
               </div>
               
               <div className="flex flex-col sm:flex-row gap-4">
                 <div className="flex-1">
                   <label className="text-[11px] font-bold text-white/40 uppercase tracking-wider block mb-1.5">Subject</label>
-                  <input required type="text" value={formSubject} onChange={e => setFormSubject(e.target.value)} className="w-full bg-[#0a0d14] border border-white/10 focus:border-orange-500 rounded-xl py-3 px-4 text-sm text-white outline-none transition-colors shadow-inner" />
+                  <input required type="text" value={formSubject} onChange={e => setFormSubject(e.target.value)} className="w-full bg-[#0a0d14] border border-white/10 focus:border-orange-500 rounded-xl py-3 px-4 text-sm text-white outline-none transition-colors shadow-inner" placeholder="e.g. Physics" />
                 </div>
                 <div className="flex-1">
-                  <label className="text-[11px] font-bold text-white/40 uppercase tracking-wider block mb-1.5">Topic</label>
-                  <input required type="text" value={formTopic} onChange={e => setFormTopic(e.target.value)} className="w-full bg-[#0a0d14] border border-white/10 focus:border-orange-500 rounded-xl py-3 px-4 text-sm text-white outline-none transition-colors shadow-inner" placeholder="e.g. Heat" />
+                  <label className="text-[11px] font-bold text-white/40 uppercase tracking-wider block mb-1.5">
+                    {isPyqPlanner && formCategory === "Planner" ? "Period / Phase" : "Topic / Year Range"}
+                  </label>
+                  <input
+                    required
+                    type="text"
+                    value={formTopic}
+                    onChange={e => setFormTopic(e.target.value)}
+                    className="w-full bg-[#0a0d14] border border-white/10 focus:border-orange-500 rounded-xl py-3 px-4 text-sm text-white outline-none transition-colors shadow-inner"
+                    placeholder={
+                      isPyqPlanner
+                        ? formCategory === "Planner"
+                          ? "e.g. Phase 1 / 4 Weeks"
+                          : "e.g. 2019-2025 Electro"
+                        : "e.g. Heat"
+                    }
+                  />
                 </div>
               </div>
               

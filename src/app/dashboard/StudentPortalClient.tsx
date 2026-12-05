@@ -4,12 +4,13 @@ import React, { useState, useEffect } from "react";
 import { 
   Home, FileText, ClipboardList, FileCheck, User, Menu, X,
   Bell, Target, Zap, ArrowRight, Camera, LogOut, ChevronRight, ChevronDown,
-  Loader2, Eye, Award, Trophy
+  Loader2, Eye, Award, Trophy, Calendar, BookOpen
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import LeaderboardView from "@/components/LeaderboardView";
+import { PYQ_PLANNER_CATEGORIES, PyqPlannerCategory, parsePyqPlannerResource } from "@/lib/pyqPlannerUtils";
 
 interface ProfileData {
   full_name?: string | null;
@@ -188,7 +189,7 @@ export default function StudentPortalClient({ user, profile }: { user: any, prof
         <nav className="flex-1 px-4 py-6 space-y-2">
           <NavItem id="dashboard" icon={Home} label="Dashboard" />
           <NavItem id="note" icon={FileText} label="My Notes" />
-          <NavItem id="dpp" icon={ClipboardList} label="Daily Practice" />
+          <NavItem id="pyq-planner" icon={Calendar} label="PYQ & Planner" />
           <NavItem id="test" icon={Target} label="Test Center" />
           <NavItem id="results" icon={Award} label="Test Results" />
           <NavItem id="leaderboard" icon={Trophy} label="Leaderboard" />
@@ -209,7 +210,7 @@ export default function StudentPortalClient({ user, profile }: { user: any, prof
               <Menu className="w-6 h-6" />
             </button>
             <h2 className="text-2xl font-bold tracking-tight capitalize text-white">
-              {activeTab.replace("-", " ")}
+              {activeTab === "pyq-planner" ? "PYQ Analysis & Planner" : activeTab.replace("-", " ")}
             </h2>
           </div>
           <div className="flex items-center gap-6">
@@ -307,7 +308,7 @@ export default function StudentPortalClient({ user, profile }: { user: any, prof
         <div className="p-3.5 sm:p-6 md:p-8 pb-24 md:pb-8 max-w-6xl mx-auto w-full">
           {activeTab === "dashboard" && <DashboardView displayName={displayName} setActiveTab={setActiveTab} user={user} />}
           {activeTab === "note" && <ResourceView title="My Notes" type="note" profile={profile} icon={FileText} color="text-blue-400" />}
-          {activeTab === "dpp" && <ResourceView title="Daily Practice Problems" type="dpp" profile={profile} icon={ClipboardList} color="text-cyan-400" />}
+          {activeTab === "pyq-planner" && <PyqAndPlannerStudentView profile={profile} />}
           {activeTab === "test" && <ResourceView title="Test Center" type="test" profile={profile} icon={Target} color="text-orange-400" />}
           {activeTab === "results" && <ResultsView user={user} />}
           {activeTab === "leaderboard" && <LeaderboardView isAdminPortal={false} />}
@@ -496,6 +497,195 @@ function ResourceView({ title, type, profile, icon: Icon, color }: any) {
 }
 
 // -------------------------------------------------------------------
+// PYQ Analysis & Study Planner Student Sub-component
+// -------------------------------------------------------------------
+function PyqAndPlannerStudentView({ profile }: { profile: ProfileData }) {
+  const supabase = createClient();
+  const [items, setItems] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [categoryFilter, setCategoryFilter] = useState<"All" | PyqPlannerCategory>("All");
+
+  useEffect(() => {
+    const fetchPyqAndPlanners = async () => {
+      setLoading(true);
+      const allowedBatches = ['All Students'];
+      if (profile.class === '11') allowedBatches.push('Class 11');
+      if (profile.class === '12' || profile.class === 'Dropper') allowedBatches.push('Class 12');
+      if (profile.aspiration === 'JEE') allowedBatches.push('IIT JEE Batch');
+      if (profile.aspiration === 'NEET') allowedBatches.push('NEET Batch');
+      if (profile.batch) allowedBatches.push(profile.batch);
+
+      const { data } = await supabase
+        .from('resources')
+        .select('*')
+        .in('type', ['dpp', 'pyq', 'planner'])
+        .in('target_batch', allowedBatches)
+        .order('created_at', { ascending: false });
+
+      if (data) setItems(data);
+      setLoading(false);
+    };
+
+    fetchPyqAndPlanners();
+  }, [profile]);
+
+  const parsedItems = items.map((item) => ({
+    raw: item,
+    meta: parsePyqPlannerResource(item)
+  }));
+
+  const filteredItems =
+    categoryFilter === "All"
+      ? parsedItems
+      : parsedItems.filter(({ meta }) => meta.category === categoryFilter);
+
+  const planners = filteredItems.filter(({ meta }) => meta.kind === "planner");
+  const pyqs = filteredItems.filter(({ meta }) => meta.kind !== "planner");
+
+  const renderResourceCard = (res: any, meta: ReturnType<typeof parsePyqPlannerResource>) => (
+    <div
+      key={res.id}
+      className={`bg-white/5 border border-white/10 rounded-2xl p-5 sm:p-6 ${meta.borderHoverClass} transition-all flex flex-col justify-between group`}
+    >
+      <div>
+        <div className="flex flex-wrap justify-between items-start gap-2 mb-3">
+          <span className={`px-2.5 py-1 rounded-md border text-[10px] font-bold uppercase tracking-wider ${meta.badgeClass}`}>
+            {meta.shortLabel}
+          </span>
+          <span className="px-2.5 py-1 rounded-md bg-white/10 text-white/70 text-[10px] font-bold uppercase tracking-wider">
+            {res.subject}
+          </span>
+        </div>
+
+        <h4 className="text-base sm:text-lg font-bold text-white mb-1.5 group-hover:text-orange-400 transition-colors break-words">
+          {res.title}
+        </h4>
+        <p className="text-xs sm:text-sm text-white/60 mb-4 font-medium break-words">
+          {meta.kind === "planner" ? `Schedule: ${meta.cleanTopic}` : `Topic: ${meta.cleanTopic}`}
+        </p>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-white/40 pt-3 border-t border-white/5 mb-5">
+          <span>Batch: <strong className="text-orange-400 font-semibold">{res.target_batch}</strong></span>
+          <span>{new Date(res.created_at).toLocaleDateString()}</span>
+        </div>
+      </div>
+
+      <a
+        href={res.link}
+        target="_blank"
+        rel="noreferrer"
+        className="w-full py-2.5 rounded-xl bg-orange-500/10 border border-orange-500/20 text-orange-400 hover:bg-orange-500 hover:text-slate-950 transition-all font-bold text-sm flex items-center justify-center gap-2"
+      >
+        <Eye className="w-4 h-4" /> View / Download PDF
+      </a>
+    </div>
+  );
+
+  return (
+    <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+      {/* Header Banner */}
+      <div className="bg-gradient-to-br from-orange-500/15 via-slate-900 to-purple-500/10 border border-white/10 rounded-3xl p-5 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start sm:items-center gap-4">
+          <div className="p-3 bg-orange-500/20 text-orange-400 rounded-2xl border border-orange-500/30 flex-shrink-0">
+            <Calendar className="w-6 h-6" />
+          </div>
+          <div>
+            <h3 className="text-xl sm:text-2xl font-bold text-white font-display">PYQ Analysis &amp; Study Planner</h3>
+            <p className="text-white/60 text-xs sm:text-sm mt-1">
+              Exam-wise Previous Year Question weightage analysis (JEE Main, NEET, JEE Advanced) and official study planners.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Category Filter Pills */}
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setCategoryFilter("All")}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all ${
+            categoryFilter === "All"
+              ? "bg-orange-500 text-slate-950 border-orange-400 shadow-lg shadow-orange-500/20"
+              : "bg-white/5 text-white/60 border-white/10 hover:text-white hover:bg-white/10"
+          }`}
+        >
+          All ({parsedItems.length})
+        </button>
+        {PYQ_PLANNER_CATEGORIES.map((cat) => {
+          const count = parsedItems.filter(({ meta }) => meta.category === cat.id).length;
+          const isSelected = categoryFilter === cat.id;
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setCategoryFilter(cat.id)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-all ${
+                isSelected
+                  ? "bg-orange-500 text-slate-950 border-orange-400 shadow-lg shadow-orange-500/20"
+                  : "bg-white/5 text-white/60 border-white/10 hover:text-white hover:bg-white/10"
+              }`}
+            >
+              {cat.shortLabel} ({count})
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Content */}
+      {loading ? (
+        <div className="flex justify-center p-12">
+          <Loader2 className="w-8 h-8 animate-spin text-orange-500" />
+        </div>
+      ) : filteredItems.length === 0 ? (
+        <div className="p-10 sm:p-12 text-center text-white/40 border border-dashed border-white/10 rounded-3xl">
+          {categoryFilter === "All"
+            ? "No PYQ Analysis or Study Planners uploaded for your batch yet."
+            : `No ${categoryFilter === "Planner" ? "Study Planners" : `${categoryFilter} PYQ Analysis`} available for your batch yet.`}
+        </div>
+      ) : (
+        <div className="space-y-8">
+          {/* Study Planners Section */}
+          {planners.length > 0 && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-2.5">
+                <Calendar className="w-5 h-5 text-purple-400" />
+                <h4 className="text-base sm:text-lg font-bold text-white font-display">
+                  Study Planners &amp; Roadmaps
+                </h4>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                  {planners.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+                {planners.map(({ raw, meta }) => renderResourceCard(raw, meta))}
+              </div>
+            </div>
+          )}
+
+          {/* PYQ Analysis Section */}
+          {pyqs.length > 0 && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-2.5">
+                <BookOpen className="w-5 h-5 text-orange-400" />
+                <h4 className="text-base sm:text-lg font-bold text-white font-display">
+                  PYQ Analysis (JEE Main • NEET • JEE Advanced)
+                </h4>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-orange-500/15 text-orange-300 border border-orange-500/30">
+                  {pyqs.length}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+                {pyqs.map(({ raw, meta }) => renderResourceCard(raw, meta))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// -------------------------------------------------------------------
 // Dashboard View Sub-component
 // -------------------------------------------------------------------
 function DashboardView({ displayName, setActiveTab, user }: { displayName: string, setActiveTab: (tab: string) => void, user: any }) {
@@ -552,13 +742,13 @@ function DashboardView({ displayName, setActiveTab, user }: { displayName: strin
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           
           <ActionCard 
-            title="Solve Today's DPP" 
-            desc="Kinematics & Projectile Motion" 
-            icon={ClipboardList} 
+            title="PYQ Analysis & Planner" 
+            desc="JEE Main, NEET, JEE Adv PYQs & Roadmaps" 
+            icon={Calendar} 
             color="text-cyan-400" 
             bg="bg-cyan-400/10" 
             border="border-cyan-500/30"
-            onClick={() => setActiveTab("dpp")}
+            onClick={() => setActiveTab("pyq-planner")}
           />
           <ActionCard 
             title="Take Pending Test" 
